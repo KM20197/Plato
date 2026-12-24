@@ -1,6 +1,7 @@
 # Platão — Tutor Socrático de Decisões em Administração
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25611511.svg)](https://doi.org/10.5281/zenodo.25611511)
 
 Aplicação web responsiva (PWA leve) para o ensino superior de Administração de Empresas, executada sem custo mensal no plano gratuito de **Cloudflare Workers + D1 + Workers AI**.
 
@@ -71,4 +72,4 @@ Aplicação web responsiva (PWA leve) para o ensino superior de Administração 
 - **Painel do Docente:** `https://<seu-worker>.workers.dev/admin` (autenticação por `ADMIN_TOKEN` ou Cloudflare Access)
 
 ## Licença e citação
-Distribuído sob a [Licença MIT](LICENSE). Consulte [`CITATION.cff`](CITATION.cff) para citação acadêmica e DOI via Zenodo.
+Distribuído sob a [Licença MIT](LICENSE). Consulte [`CITATION.cff`](CITATION.cff) para citação acadêmica — DOI: [`10.5281/zenodo.25611511`](https://doi.org/10.5281/zenodo.25611511).

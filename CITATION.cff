@@ -3,9 +3,14 @@ title: "Platão — Tutor Socrático de Decisões em Administração"
 message: "Se utilizar este software em ensino ou pesquisa, cite-o conforme os metadados abaixo."
 type: software
 version: "1.0.0"
+doi: "10.5281/zenodo.25611511"
 date-released: "2026-12-24"
 license: MIT
 repository-code: "https://github.com/KM20197/Plato"
+identifiers:
+  - type: doi
+    value: "10.5281/zenodo.25611511"
+    description: "Registro Zenodo da versão 1.0.0"
 authors:
   - name-particle: ""
     family-names: "rcmello"
