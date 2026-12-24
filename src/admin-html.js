@@ -162,7 +162,20 @@ export const ADMIN_HTML = `<!doctype html>
               <select id="revTurma"><option value="">Todas</option></select>
             </label>
           </div>
-          <button id="btnRecarregarRev" class="sec" type="button">Recarregar fila</button>
+          <div class="row-left">
+            <button id="btnValidarTodas" class="teal" type="button">Validar todas as contestações</button>
+            <button id="btnRecarregarRev" class="sec" type="button">Recarregar fila</button>
+          </div>
+        </div>
+        <div id="revBatchMsg"></div>
+      </div>
+      <div class="card">
+        <p class="muted" style="margin:0 0 8px">Clique no <strong>código do estudante</strong> para abrir suas exceções, contestações e o formulário de validação.</p>
+        <div class="scroll-x">
+          <table id="tblRevEstudantes">
+            <thead><tr><th>Código do Estudante</th><th>Nome / E-mail</th><th>Turma</th><th>Exceções</th><th>Contestações</th><th>Status</th></tr></thead>
+            <tbody></tbody>
+          </table>
         </div>
       </div>
       <div id="revLista"></div>
@@ -589,127 +602,245 @@ $('#revFiltro').onchange = carregarRevisao;
 $('#revMod').onchange = carregarRevisao;
 $('#revTurma').onchange = carregarRevisao;
 
-async function carregarRevisao() {
+$('#btnValidarTodas').onclick = async () => {
+  if (!confirm('Confirmar validação em lote de todas as contestações abertas que já possuem nota válida?')) return;
+  const btn = $('#btnValidarTodas');
+  btn.disabled = true;
+  setMsg($('#revBatchMsg'), '', '');
+  try {
+    const r = await api('/api/admin/excecoes/validar-todas', { method: 'POST', body: '{}' });
+    setMsg($('#revBatchMsg'), r.pendentes > 0 ? 'warn' : 'ok',
+      'Validação em lote concluída: ' + r.validadas + ' validada(s), ' + r.pendentes + ' pendente(s) (sem nota válida / falha IA) de ' + r.total_abertas + ' contestação(ões) aberta(s).');
+    await carregarRevisao();
+    await carregarResumo();
+  } catch (err) {
+    setMsg($('#revBatchMsg'), 'err', err.message);
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+let revItensCache = [];
+let revCodigoSelecionado = '';
+
+function renderDetalhesEstudante(codigoKey) {
   const box = $('#revLista');
-  box.innerHTML = '<div class="card">Carregando tentativas…</div>';
+  if (!codigoKey) {
+    box.innerHTML = '';
+    return;
+  }
+  const itens = revItensCache.filter((it) => (it.codigo_exibicao || it.codigo_ref) === codigoKey);
+  if (!itens.length) {
+    box.innerHTML = '';
+    return;
+  }
+  const primeiro = itens[0];
+  const cabecalho = '<div class="card" style="background:var(--soft)"><div class="row"><div><strong>Detalhes do estudante:</strong> <span class="mono">' + esc(codigoKey) + '</span>'
+    + (primeiro.nome_aluno ? ' · ' + esc(primeiro.nome_aluno) : '')
+    + (primeiro.email_aluno ? ' (' + esc(primeiro.email_aluno) + ')' : '')
+    + '</div><button id="btnFecharDet" class="sec" type="button">Fechar detalhes</button></div></div>';
+
+  box.innerHTML = cabecalho + itens.map((it) => {
+    const base = it.niveis_validados || it.niveis_sugeridos;
+    const flags = [];
+    if (it.motivo_flag) flags.push('<span class="badge warn">' + esc(it.motivo_flag) + '</span>');
+    if (it.contestacao && !it.validado_em) flags.push('<span class="badge err">Contestação aberta</span>');
+    if (it.validado_em) flags.push('<span class="badge ok">Validada</span>');
+    const anomalias = [];
+    if (it.tempo_resposta_seg !== null) anomalias.push(it.tempo_resposta_seg + 's');
+    if (it.colou_texto) anomalias.push('colou texto');
+    if (it.trocas_aba > 0) anomalias.push(it.trocas_aba + ' trocas de aba');
+
+    return \`<article class="rev-card" data-tid="\${esc(it.tentativa_id)}">
+      <div class="row">
+        <div>
+          <strong>\${esc(it.modulo_id)} · Q\${it.ordem}</strong>
+          <span class="muted"> · Turma \${esc(it.turma)} · Cód. <span class="mono">\${esc(it.codigo_exibicao || it.codigo_ref)}</span></span>
+        </div>
+        <div class="row-left">
+          \${flags.join(' ')}
+          <span class="badge">Nota: \${it.nota !== null && it.nota !== undefined ? Number(it.nota).toFixed(1) : '—'}</span>
+        </div>
+      </div>
+      \${it.contestacao ? '<div class="callout err"><strong>Contestação do estudante:</strong> ' + esc(it.contestacao) + '</div>' : ''}
+      <p class="muted" style="margin:8px 0 4px"><strong>Caso:</strong> \${esc(it.enunciado)}</p>
+      <p class="muted" style="margin:0 0 8px"><strong>Gabarito esperado:</strong> \${esc(it.justificativa_esperada)}\${it.conceitos_chave ? ' <em>(Conceitos: ' + esc(it.conceitos_chave) + ')</em>' : ''}</p>
+      <div class="rev-grid">
+        <div class="callout" style="margin:0">
+          <strong>Escolha inicial: \${esc(it.escolha_inicial)} (valor \${it.valor_inicial})</strong><br>
+          <span>\${esc(it.justificativa)}</span>
+        </div>
+        <div class="callout" style="margin:0;border-left-color:var(--navy)">
+          <strong>Confronto (\${esc(it.origem_confronto || '—')}):</strong> \${esc(it.confronto)}<br>
+          <strong>Escolha final: \${esc(it.escolha_final)} (valor \${it.valor_final})</strong><br>
+          <span>\${esc(it.replica)}</span>
+        </div>
+      </div>
+      <p class="muted" style="margin:6px 0">Telemetria: \${anomalias.length ? esc(anomalias.join(' · ')) : 'sem alertas'} · Modelo IA: \${esc(it.modelo || '—')}</p>
+      <div class="rub-grid">
+        \${CRITERIOS.map((c) => {
+          const sug = it.niveis_sugeridos?.criterios?.[c.chave];
+          const val = base?.criterios?.[c.chave]?.nivel ?? 0;
+          return \`<div class="rub-box">
+            <div class="row"><strong>\${c.rotulo}</strong><span class="muted">/\${c.max} pts</span></div>
+            \${sug ? '<div class="muted" style="margin:3px 0">IA: nível ' + sug.nivel + (sug.trecho ? ' · “' + esc(sug.trecho) + '”' : '') + '</div>' : '<div class="muted">Sem sugestão da IA</div>'}
+            <label class="muted">Nota docente:
+              <select data-niv="\${c.chave}" style="padding:4px 8px;margin-top:4px">
+                \${[0,1,2,3].map((n) => '<option value="' + n + '"' + (n === val ? ' selected' : '') + '>' + n + ' / 3</option>').join('')}
+              </select>
+            </label>
+          </div>\`;
+        }).join('')}
+      </div>
+      <label class="muted">Observação do docente (opcional)<br>
+        <input type="text" data-obs style="width:100%;margin-top:3px" maxlength="400" value="\${esc(it.niveis_validados?.observacao || '')}" placeholder="Ex.: Ajustado critério de dados após conferir cálculo citado.">
+      </label>
+      <div class="row" style="margin-top:10px">
+        <span class="muted" data-rev-msg></span>
+        <div class="row-left">
+          <button class="sec" type="button" data-reprocessar>Reprocessar com IA</button>
+          \${it.niveis_sugeridos ? '<button class="sec" type="button" data-aprovar>Aprovar sugestão da IA</button>' : ''}
+          <button type="button" data-salvar>Salvar validação docente</button>
+        </div>
+      </div>
+    </article>\`;
+  }).join('');
+
+  $('#btnFecharDet').onclick = () => {
+    revCodigoSelecionado = '';
+    renderDetalhesEstudante('');
+  };
+
+  box.querySelectorAll('.rev-card').forEach((card) => {
+    const tid = card.dataset.tid;
+    const msgEl = card.querySelector('[data-rev-msg]');
+    const btnRep = card.querySelector('[data-reprocessar]');
+    const btnAprovar = card.querySelector('[data-aprovar]');
+    const btnSalvar = card.querySelector('[data-salvar]');
+
+    if (btnRep) {
+      btnRep.onclick = async () => {
+        btnRep.disabled = true;
+        if (btnAprovar) btnAprovar.disabled = true;
+        btnSalvar.disabled = true;
+        try {
+          const r = await api('/api/admin/excecoes/' + encodeURIComponent(tid) + '/reprocessar', { method: 'POST', body: '{}' });
+          msgEl.textContent = r.status === 'ok' ? ('Reprocessada! Nova nota: ' + r.nota.toFixed(1)) : ('Retorno: ' + (r.erro || r.motivo || r.status));
+          msgEl.className = r.status === 'ok' ? 'msg-ok' : 'msg-err';
+          setTimeout(() => { carregarRevisao(); carregarResumo(); }, 600);
+        } catch (err) {
+          msgEl.textContent = err.message; msgEl.className = 'msg-err';
+          btnRep.disabled = false;
+          if (btnAprovar) btnAprovar.disabled = false;
+          btnSalvar.disabled = false;
+        }
+      };
+    }
+
+    if (btnAprovar) {
+      btnAprovar.onclick = async () => {
+        btnAprovar.disabled = true; btnSalvar.disabled = true;
+        try {
+          const obs = card.querySelector('[data-obs]').value.trim();
+          const r = await api('/api/admin/avaliacoes/' + encodeURIComponent(tid) + '/validar', {
+            method: 'POST', body: JSON.stringify({ aprovar_sugestao: true, observacao: obs }),
+          });
+          msgEl.textContent = 'Aprovada! Nota final: ' + r.nota.toFixed(1);
+          msgEl.className = 'msg-ok';
+          setTimeout(() => { carregarRevisao(); carregarResumo(); }, 500);
+        } catch (err) {
+          msgEl.textContent = err.message; msgEl.className = 'msg-err';
+          btnAprovar.disabled = false; btnSalvar.disabled = false;
+        }
+      };
+    }
+
+    btnSalvar.onclick = async () => {
+      btnSalvar.disabled = true; if (btnAprovar) btnAprovar.disabled = true;
+      try {
+        const niveis = {};
+        CRITERIOS.forEach((c) => { niveis[c.chave] = Number(card.querySelector('[data-niv="' + c.chave + '"]').value); });
+        const obs = card.querySelector('[data-obs]').value.trim();
+        const r = await api('/api/admin/avaliacoes/' + encodeURIComponent(tid) + '/validar', {
+          method: 'POST', body: JSON.stringify({ niveis, observacao: obs }),
+        });
+        msgEl.textContent = 'Salvo! Nota final: ' + r.nota.toFixed(1);
+        msgEl.className = 'msg-ok';
+        setTimeout(() => { carregarRevisao(); carregarResumo(); }, 500);
+      } catch (err) {
+        msgEl.textContent = err.message; msgEl.className = 'msg-err';
+        btnSalvar.disabled = false; if (btnAprovar) btnAprovar.disabled = false;
+      }
+    };
+  });
+}
+
+async function carregarRevisao() {
+  const tbody = $('#tblRevEstudantes tbody');
+  tbody.innerHTML = '<tr><td colspan="6" class="muted">Carregando estudantes…</td></tr>';
   const q = new URLSearchParams({ filtro: $('#revFiltro').value });
   if ($('#revMod').value) q.set('modulo_id', $('#revMod').value);
   if ($('#revTurma').value) q.set('turma', $('#revTurma').value);
   try {
     const d = await api('/api/admin/excecoes?' + q.toString());
-    if (!d.itens.length) {
-      box.innerHTML = '<div class="card"><p class="muted" style="margin:0">Nenhuma tentativa encontrada neste filtro.</p></div>';
+    revItensCache = d.itens || [];
+    if (!revItensCache.length) {
+      tbody.innerHTML = '<tr><td colspan="6" class="muted">Nenhuma tentativa encontrada neste filtro.</td></tr>';
+      revCodigoSelecionado = '';
+      renderDetalhesEstudante('');
       return;
     }
-    box.innerHTML = d.itens.map((it) => {
-      const base = it.niveis_validados || it.niveis_sugeridos;
-      const flags = [];
-      if (it.motivo_flag) flags.push('<span class="badge warn">' + esc(it.motivo_flag) + '</span>');
-      if (it.contestacao && !it.validado_em) flags.push('<span class="badge err">Contestação aberta</span>');
-      if (it.validado_em) flags.push('<span class="badge ok">Validada</span>');
-      const anomalias = [];
-      if (it.tempo_resposta_seg !== null) anomalias.push(it.tempo_resposta_seg + 's');
-      if (it.colou_texto) anomalias.push('colou texto');
-      if (it.trocas_aba > 0) anomalias.push(it.trocas_aba + ' trocas de aba');
 
-      return \`<article class="rev-card" data-tid="\${esc(it.tentativa_id)}">
-        <div class="row">
-          <div>
-            <strong>\${esc(it.modulo_id)} · Q\${it.ordem}</strong>
-            <span class="muted"> · Turma \${esc(it.turma)} · Ref. <span class="mono">\${esc(it.codigo_ref)}</span></span>
-          </div>
-          <div class="row-left">
-            \${flags.join(' ')}
-            <span class="badge">Nota: \${it.nota !== null && it.nota !== undefined ? Number(it.nota).toFixed(1) : '—'}</span>
-          </div>
-        </div>
-        \${it.contestacao ? '<div class="callout err"><strong>Contestação do estudante:</strong> ' + esc(it.contestacao) + '</div>' : ''}
-        <p class="muted" style="margin:8px 0 4px"><strong>Caso:</strong> \${esc(it.enunciado)}</p>
-        <p class="muted" style="margin:0 0 8px"><strong>Gabarito esperado:</strong> \${esc(it.justificativa_esperada)}\${it.conceitos_chave ? ' <em>(Conceitos: ' + esc(it.conceitos_chave) + ')</em>' : ''}</p>
-        <div class="rev-grid">
-          <div class="callout" style="margin:0">
-            <strong>Escolha inicial: \${esc(it.escolha_inicial)} (valor \${it.valor_inicial})</strong><br>
-            <span>\${esc(it.justificativa)}</span>
-          </div>
-          <div class="callout" style="margin:0;border-left-color:var(--navy)">
-            <strong>Confronto (\${esc(it.origem_confronto || '—')}):</strong> \${esc(it.confronto)}<br>
-            <strong>Escolha final: \${esc(it.escolha_final)} (valor \${it.valor_final})</strong><br>
-            <span>\${esc(it.replica)}</span>
-          </div>
-        </div>
-        <p class="muted" style="margin:6px 0">Telemetria: \${anomalias.length ? esc(anomalias.join(' · ')) : 'sem alertas'} · Modelo IA: \${esc(it.modelo || '—')}</p>
-        <div class="rub-grid">
-          \${CRITERIOS.map((c) => {
-            const sug = it.niveis_sugeridos?.criterios?.[c.chave];
-            const val = base?.criterios?.[c.chave]?.nivel ?? 0;
-            return \`<div class="rub-box">
-              <div class="row"><strong>\${c.rotulo}</strong><span class="muted">/\${c.max} pts</span></div>
-              \${sug ? '<div class="muted" style="margin:3px 0">IA: nível ' + sug.nivel + (sug.trecho ? ' · “' + esc(sug.trecho) + '”' : '') + '</div>' : '<div class="muted">Sem sugestão da IA</div>'}
-              <label class="muted">Nota docente:
-                <select data-niv="\${c.chave}" style="padding:4px 8px;margin-top:4px">
-                  \${[0,1,2,3].map((n) => '<option value="' + n + '"' + (n === val ? ' selected' : '') + '>' + n + ' / 3</option>').join('')}
-                </select>
-              </label>
-            </div>\`;
-          }).join('')}
-        </div>
-        <label class="muted">Observação do docente (opcional)<br>
-          <input type="text" data-obs style="width:100%;margin-top:3px" maxlength="400" value="\${esc(it.niveis_validados?.observacao || '')}" placeholder="Ex.: Ajustado critério de dados após conferir cálculo citado.">
-        </label>
-        <div class="row" style="margin-top:10px">
-          <span class="muted" data-rev-msg></span>
-          <div class="row-left">
-            \${it.niveis_sugeridos ? '<button class="sec" type="button" data-aprovar>Aprovar sugestão da IA</button>' : ''}
-            <button type="button" data-salvar>Salvar validação docente</button>
-          </div>
-        </div>
-      </article>\`;
+    const grupos = new Map();
+    for (const it of revItensCache) {
+      const cod = it.codigo_exibicao || it.codigo_ref;
+      if (!grupos.has(cod)) {
+        grupos.set(cod, {
+          codigo: cod,
+          nome_aluno: it.nome_aluno || '',
+          email_aluno: it.email_aluno || '',
+          turma: it.turma,
+          excecoes: 0,
+          contestacoes: 0,
+          pendentes: 0,
+        });
+      }
+      const g = grupos.get(cod);
+      if (it.flag_revisao || it.situacao === 'sugerida') g.excecoes++;
+      if (it.contestacao && !it.validado_em) g.contestacoes++;
+      if (!it.validado_em && (it.flag_revisao || it.situacao === 'sugerida' || it.contestacao)) g.pendentes++;
+    }
+
+    tbody.innerHTML = [...grupos.values()].map((g) => {
+      const ident = [g.nome_aluno, g.email_aluno].filter(Boolean).join(' · ') || '—';
+      const statusBadge = g.contestacoes > 0
+        ? '<span class="badge err">Contestação aberta</span>'
+        : (g.pendentes > 0 ? '<span class="badge warn">Pendente</span>' : '<span class="badge ok">Validada</span>');
+      return \`<tr>
+        <td><button type="button" class="sec" data-sel-cod="\${esc(g.codigo)}" style="padding:5px 10px;font-size:.84rem"><span class="mono">\${esc(g.codigo)}</span></button></td>
+        <td>\${esc(ident)}</td>
+        <td>\${esc(g.turma)}</td>
+        <td>\${g.excecoes}</td>
+        <td>\${g.contestacoes}</td>
+        <td>\${statusBadge}</td>
+      </tr>\`;
     }).join('');
 
-    box.querySelectorAll('.rev-card').forEach((card) => {
-      const tid = card.dataset.tid;
-      const msgEl = card.querySelector('[data-rev-msg]');
-      const btnAprovar = card.querySelector('[data-aprovar]');
-      const btnSalvar = card.querySelector('[data-salvar]');
-
-      if (btnAprovar) {
-        btnAprovar.onclick = async () => {
-          btnAprovar.disabled = true; btnSalvar.disabled = true;
-          try {
-            const obs = card.querySelector('[data-obs]').value.trim();
-            const r = await api('/api/admin/avaliacoes/' + encodeURIComponent(tid) + '/validar', {
-              method: 'POST', body: JSON.stringify({ aprovar_sugestao: true, observacao: obs }),
-            });
-            msgEl.textContent = 'Aprovada! Nota final: ' + r.nota.toFixed(1);
-            msgEl.className = 'msg-ok';
-            setTimeout(() => { carregarRevisao(); carregarResumo(); }, 500);
-          } catch (err) {
-            msgEl.textContent = err.message; msgEl.className = 'msg-err';
-            btnAprovar.disabled = false; btnSalvar.disabled = false;
-          }
-        };
-      }
-
-      btnSalvar.onclick = async () => {
-        btnSalvar.disabled = true; if (btnAprovar) btnAprovar.disabled = true;
-        try {
-          const niveis = {};
-          CRITERIOS.forEach((c) => { niveis[c.chave] = Number(card.querySelector('[data-niv="' + c.chave + '"]').value); });
-          const obs = card.querySelector('[data-obs]').value.trim();
-          const r = await api('/api/admin/avaliacoes/' + encodeURIComponent(tid) + '/validar', {
-            method: 'POST', body: JSON.stringify({ niveis, observacao: obs }),
-          });
-          msgEl.textContent = 'Salvo! Nota final: ' + r.nota.toFixed(1);
-          msgEl.className = 'msg-ok';
-          setTimeout(() => { carregarRevisao(); carregarResumo(); }, 500);
-        } catch (err) {
-          msgEl.textContent = err.message; msgEl.className = 'msg-err';
-          btnSalvar.disabled = false; if (btnAprovar) btnAprovar.disabled = false;
-        }
+    tbody.querySelectorAll('[data-sel-cod]').forEach((b) => {
+      b.onclick = () => {
+        revCodigoSelecionado = b.dataset.selCod;
+        renderDetalhesEstudante(revCodigoSelecionado);
       };
     });
+
+    if (revCodigoSelecionado && grupos.has(revCodigoSelecionado)) {
+      renderDetalhesEstudante(revCodigoSelecionado);
+    } else {
+      revCodigoSelecionado = '';
+      renderDetalhesEstudante('');
+    }
   } catch (err) {
-    box.innerHTML = '<div class="card"><p class="msg-err">' + esc(err.message) + '</p></div>';
+    tbody.innerHTML = '<tr><td colspan="6" class="msg-err">' + esc(err.message) + '</td></tr>';
   }
 }
 

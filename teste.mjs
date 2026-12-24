@@ -168,6 +168,12 @@ const rCsvCls = await fetch(`${BASE}/api/admin/exportar/notas?formato=classroom&
 const csvClsText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(new Uint8Array(await rCsvCls.arrayBuffer()));
 checar('CSV unificado Google Classroom inclui Nome, E-mail e Código', rCsvCls.status === 200 && csvClsText.includes('Nome,E-mail,Código') && csvClsText.includes('Ana Silva,ana@ufba.br,ALUNO-001'));
 
+const rBatchVal = await (await fetch(`${BASE}/api/admin/excecoes/validar-todas`, { method: 'POST', headers: ADMIN, body: '{}' })).json();
+checar('endpoint validar-todas responde resumo estruturado', typeof rBatchVal.validadas === 'number' && typeof rBatchVal.pendentes === 'number');
+
+const rReproc = await fetch(`${BASE}/api/admin/excecoes/${primeiraTentativaId}/reprocessar`, { method: 'POST', headers: ADMIN, body: '{}' });
+checar('endpoint reprocessar responde sem erro 500', rReproc.status === 200);
+
 const rCsvMod = await fetch(`${BASE}/api/admin/exportar/notas?formato=modulo&modulo_id=financeira-1`, { headers: ADMIN });
 const csvBytes = new Uint8Array(await rCsvMod.arrayBuffer());
 const temBom = csvBytes[0] === 0xEF && csvBytes[1] === 0xBB && csvBytes[2] === 0xBF;

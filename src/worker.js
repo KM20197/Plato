@@ -1,7 +1,7 @@
 import { APP_HTML, MANIFEST_JSON } from './app-html.js';
 import { ADMIN_HTML } from './admin-html.js';
 import { gerarConfronto } from './confronto.js';
-import { CRITERIOS_RUBRICA, processarFila, avaliarUmaTentativa } from './avaliador.js';
+import { CRITERIOS_RUBRICA, processarFila, avaliarUmaTentativa, reprocessarTentativaComIA } from './avaliador.js';
 import {
   apagarRespostas,
   cadastrarCodigos,
@@ -10,6 +10,7 @@ import {
   listarExcecoes,
   obterResumoPainel,
   validarTentativaDocente,
+  validarTodasContestacoes,
 } from './admin.js';
 
 const QUESTOES_POR_MODULO = 5;
@@ -190,6 +191,14 @@ export default {
       if (path === '/api/admin/codigos' && method === 'POST') return await cadastrarCodigos(request, env);
       if (path === '/api/admin/resumo' && method === 'GET') return await obterResumoPainel(env, url);
       if (path === '/api/admin/excecoes' && method === 'GET') return await listarExcecoes(env.DB, url);
+      if (path === '/api/admin/excecoes/validar-todas' && method === 'POST') return await validarTodasContestacoes(env.DB);
+      const mRep = /^\/api\/admin\/excecoes\/([a-zA-Z0-9_-]+)\/reprocessar$/.exec(path);
+      if (mRep && method === 'POST') {
+        const res = await reprocessarTentativaComIA(env, mRep[1]);
+        if (res.status === 'nao_encontrada') return resposta(404, { erro: 'Tentativa não encontrada.' });
+        if (res.status === 'incompleta') return resposta(409, { erro: 'Tentativa ainda não concluiu a réplica.' });
+        return resposta(200, res);
+      }
       if (path === '/api/admin/exportar/notas' && method === 'GET') return await exportarNotasCsv(env.DB, url);
       if (path === '/api/admin/exportar/notas-json' && method === 'GET') return await exportarNotasJson(env.DB, url);
       if (path === '/api/admin/apagar-respostas' && method === 'POST') return await apagarRespostas(request, env.DB);

@@ -55,7 +55,11 @@ export function verificarTrechoNoTexto(trecho, textoAluno) {
 }
 
 export function extrairJsonObjeto(bruto) {
-  const limpo = String(bruto ?? '')
+  const semPensamento = String(bruto ?? '')
+    .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .trim();
+  const limpo = semPensamento
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
@@ -76,6 +80,14 @@ export function extrairJsonObjeto(bruto) {
   return obj;
 }
 
+function normalizarNivel(valor) {
+  if (Number.isInteger(valor) && valor >= 0 && valor <= 3) return valor;
+  if (typeof valor === 'string' && /^\s*[0-3]\s*$/.test(valor)) {
+    return Number(valor.trim());
+  }
+  return null;
+}
+
 export function validarAvaliacaoJson(obj) {
   if (!obj || typeof obj !== 'object') return { ok: false, erro: 'Objeto ausente.' };
   const crits = obj.criterios;
@@ -87,14 +99,13 @@ export function validarAvaliacaoJson(obj) {
     if (!item || typeof item !== 'object') {
       return { ok: false, erro: `Critério ausente: ${c.chave}.` };
     }
-    if (!Number.isInteger(item.nivel) || item.nivel < 0 || item.nivel > 3) {
+    const nivel = normalizarNivel(item.nivel);
+    if (nivel === null) {
       return { ok: false, erro: `Nível inválido em ${c.chave}: ${item.nivel}.` };
     }
-    const trecho = item.trecho === undefined || item.trecho === null ? '' : String(item.trecho).trim();
-    if (trecho.length > 400) {
-      return { ok: false, erro: `Trecho longo demais em ${c.chave}.` };
-    }
-    criteriosLimpos[c.chave] = { nivel: item.nivel, trecho };
+    const trechoBruto = item.trecho === undefined || item.trecho === null ? '' : String(item.trecho).trim();
+    const trecho = trechoBruto.length > 400 ? trechoBruto.slice(0, 400) : trechoBruto;
+    criteriosLimpos[c.chave] = { nivel, trecho };
   }
 
   return {
@@ -174,16 +185,35 @@ function montarPrompts(item) {
   return { sistema, usuario };
 }
 
+function extrairTextoRespostaWorkersAI(res) {
+  return String(
+    res?.response
+    ?? res?.choices?.[0]?.message?.content
+    ?? res?.choices?.[0]?.message?.reasoning_content
+    ?? res?.reasoning_content
+    ?? ''
+  ).trim();
+}
+
 async function chamarWorkersAI(env, sistema, usuario) {
-  const res = await env.AI.run(env.MODELO_IA, {
+  const payloadBase = {
     messages: [
       { role: 'system', content: sistema },
       { role: 'user', content: usuario },
     ],
     temperature: 0,
-    max_tokens: 600,
-  });
-  return String(res?.response ?? res?.choices?.[0]?.message?.content ?? '').trim();
+    max_tokens: 1200,
+  };
+  let res;
+  try {
+    res = await env.AI.run(env.MODELO_IA, {
+      ...payloadBase,
+      response_format: { type: 'json_object' },
+    });
+  } catch {
+    res = await env.AI.run(env.MODELO_IA, payloadBase);
+  }
+  return extrairTextoRespostaWorkersAI(res);
 }
 
 async function chamarGeminiOpcional(env, sistema, usuario) {
@@ -203,7 +233,7 @@ async function chamarGeminiOpcional(env, sistema, usuario) {
       contents: [{ role: 'user', parts: [{ text: usuario }] }],
       generationConfig: {
         temperature: 0,
-        maxOutputTokens: 650,
+        maxOutputTokens: 1200,
         responseMimeType: 'application/json',
       },
     }),
@@ -339,6 +369,8 @@ async function persistirResultadoIA(db, item, res, dia, neuronsPorCorrecao, maxT
 
   if (res.status === 'erro_json') {
     const esgotou = novasTentativas >= maxTentativas;
+    const resumoErro = String(res.erro ?? 'erro desconhecido').replace(/\s+/g, ' ').trim().slice(0, 160);
+    const motivo = esgotou ? `falha_validacao_ia: ${resumoErro}` : `retry_ia_${novasTentativas}: ${resumoErro}`;
     const cmds = [
       db.prepare(
         `INSERT INTO avaliacoes (tentativa_id, modelo, nota, flag_revisao, motivo_flag, tentativas_ia)
@@ -352,7 +384,7 @@ async function persistirResultadoIA(db, item, res, dia, neuronsPorCorrecao, maxT
         item.tentativa_id,
         res.modelo,
         esgotou ? 1 : 0,
-        esgotou ? 'falha_validacao_ia' : `retry_ia_${novasTentativas}`,
+        motivo,
         novasTentativas
       ),
     ];
@@ -422,6 +454,18 @@ export async function avaliarUmaTentativa(env, tentativaId) {
   if (res.status === 'adiado') return res;
   await persistirResultadoIA(db, item, res, dia, neuronsPorCorrecao, maxTentativas);
   return res;
+}
+
+export async function reprocessarTentativaComIA(env, tentativaId) {
+  const db = env.DB;
+  const reg = await db.prepare('SELECT id, situacao FROM tentativas WHERE id = ?').bind(tentativaId).first();
+  if (!reg) return { status: 'nao_encontrada' };
+  if (reg.situacao === 'confronto') return { status: 'incompleta' };
+  await db.batch([
+    db.prepare("UPDATE tentativas SET situacao = 'pendente' WHERE id = ?").bind(tentativaId),
+    db.prepare('UPDATE avaliacoes SET tentativas_ia = 0 WHERE tentativa_id = ?').bind(tentativaId),
+  ]);
+  return await avaliarUmaTentativa(env, tentativaId);
 }
 
 export async function processarFila(env, opcoes = {}) {

@@ -375,7 +375,8 @@ export async function listarExcecoes(db, url) {
   binds.push(limite);
 
   const { results } = await db.prepare(
-    `SELECT t.id AS tentativa_id, t.codigo_hash, c.turma, q.modulo_id, m.titulo AS modulo_titulo,
+    `SELECT t.id AS tentativa_id, t.codigo_hash, c.turma, c.codigo_exibicao, c.nome_aluno, c.email_aluno,
+            q.modulo_id, m.titulo AS modulo_titulo,
             q.ordem, q.enunciado, q.conceitos_chave, q.justificativa_esperada,
             t.escolha_inicial, ai.valor AS valor_inicial, ai.texto AS texto_inicial,
             t.escolha_final, af.valor AS valor_final, af.texto AS texto_final,
@@ -404,6 +405,9 @@ export async function listarExcecoes(db, url) {
     tentativa_id: r.tentativa_id,
     turma: r.turma,
     codigo_ref: String(r.codigo_hash).slice(0, 10),
+    codigo_exibicao: r.codigo_exibicao || String(r.codigo_hash).slice(0, 10),
+    nome_aluno: r.nome_aluno || '',
+    email_aluno: r.email_aluno || '',
     modulo_id: r.modulo_id,
     modulo_titulo: r.modulo_titulo,
     ordem: r.ordem,
@@ -517,6 +521,51 @@ export async function validarTentativaDocente(request, db, tentativaId) {
     pontos_justificativa: calculo.pontos_justificativa,
     validado_em: agora,
   });
+}
+
+export async function validarTodasContestacoes(db) {
+  const { results } = await db.prepare(
+    `SELECT av.tentativa_id, av.nota, av.niveis_sugeridos, av.niveis_validados, av.publicado_em,
+            af.valor AS valor_final
+     FROM avaliacoes av
+     JOIN tentativas t ON t.id = av.tentativa_id
+     LEFT JOIN alternativas af ON af.questao_id = t.questao_id AND af.letra = t.escolha_final
+     WHERE av.contestacao IS NOT NULL AND av.validado_em IS NULL`
+  ).all();
+
+  const agora = new Date().toISOString();
+  let validadas = 0;
+  let pendentes = 0;
+  const cmds = [];
+
+  for (const r of results) {
+    const base = extrairMapaNiveis(r.niveis_validados) || extrairMapaNiveis(r.niveis_sugeridos);
+    if (r.nota === null || r.nota === undefined || !base || r.valor_final === null || r.valor_final === undefined) {
+      pendentes++;
+      continue;
+    }
+    const calculo = calcularPontuacao(r.valor_final, base.criterios);
+    const niveisValidadosJson = JSON.stringify({
+      valor_final: calculo.valor_final,
+      pontos_escolha: calculo.pontos_escolha,
+      pontos_justificativa: calculo.pontos_justificativa,
+      criterios: calculo.criterios,
+      observacao: base.observacao || 'Contestação validada em lote pelo docente.',
+    });
+    cmds.push(
+      db.prepare(
+        `UPDATE avaliacoes
+         SET niveis_validados = ?, nota = ?, flag_revisao = 0, motivo_flag = NULL,
+             publicado_em = COALESCE(publicado_em, ?), validado_em = ?
+         WHERE tentativa_id = ?`
+      ).bind(niveisValidadosJson, calculo.nota, agora, agora, r.tentativa_id),
+      db.prepare("UPDATE tentativas SET situacao = 'validada' WHERE id = ?").bind(r.tentativa_id)
+    );
+    validadas++;
+  }
+
+  if (cmds.length) await db.batch(cmds);
+  return resposta(200, { total_abertas: results.length, validadas, pendentes });
 }
 
 async function montarDadosNotasModulo(db, moduloId, turmaFiltro) {

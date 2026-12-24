@@ -71,5 +71,12 @@ Aplicação web responsiva (PWA leve) para o ensino superior de Administração 
 - **Estudantes:** `https://<seu-worker>.workers.dev/`
 - **Painel do Docente:** `https://<seu-worker>.workers.dev/admin` (autenticação por `ADMIN_TOKEN` ou Cloudflare Access)
 
-## Licença e citação
-Distribuído sob a [Licença MIT](LICENSE). Consulte [`CITATION.cff`](CITATION.cff) para citação acadêmica — DOI: [`10.5281/zenodo.25611511`](https://doi.org/10.5281/zenodo.25611511).
+## Etapa 5 — Calibração científica (Kappa de Cohen)
+Exporte a amostra de calibração às cegas (30 respostas, sem identificação do estudante) pelo Painel do Docente em **Notas, Drive e Classroom → Amostra de calibração às cegas**, preencha as colunas `doc_conceitos`, `doc_dados`, `doc_comparacao` e `doc_confronto` e execute (Node puro, sem dependências externas):
+```bash
+node scripts/calcular-kappa.mjs caminho/para/platao-calibracao.csv
+```
+O script calcula o **kappa ponderado quadrático de Cohen** por critério e global, exibindo o parecer automático (**Aprovado** se `κ >= 0.70`, ou **Requer ajuste de prompt/modelo**).
+
+## Avisos de terceiros, licença e citação
+Consulte [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) para detalhes de licenças de dependências e compatibilidade com MIT. Distribuído sob a [Licença MIT](LICENSE). Consulte [`CITATION.cff`](CITATION.cff) para citação acadêmica — DOI: [`10.5281/zenodo.25611511`](https://doi.org/10.5281/zenodo.25611511).

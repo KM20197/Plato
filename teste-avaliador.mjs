@@ -158,5 +158,23 @@ await caso('JSON malformado retorna erro_json', async () => {
   assert.equal(r.status, 'erro_json');
 });
 
+// 10. Resiliência: remove <thought>/<think>, converte níveis string e trunca trecho longo
+await caso('remove <thought>, aceita níveis string e trunca trecho longo', () => {
+  const longo = 'x'.repeat(500);
+  const raw = `<thought>raciocinio interno</thought>\n${jsonValido({
+    criterios: {
+      conceitos: { nivel: '3', trecho: longo },
+      dados: { nivel: '2', trecho: '' },
+      comparacao: { nivel: '1', trecho: '' },
+      confronto: { nivel: '2', trecho: '' },
+    },
+  })}`;
+  const obj = extrairJsonObjeto(raw);
+  const val = validarAvaliacaoJson(obj);
+  assert.equal(val.ok, true);
+  assert.equal(val.dados.criterios.conceitos.nivel, 3);
+  assert.equal(val.dados.criterios.conceitos.trecho.length, 400);
+});
+
 console.log('falhas (teste-avaliador):', falhas);
 if (falhas > 0) process.exit(1);
