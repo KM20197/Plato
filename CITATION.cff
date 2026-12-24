@@ -12,8 +12,8 @@ identifiers:
     value: "10.5281/zenodo.25611511"
     description: "Registro Zenodo da versão 1.0.0"
 authors:
-  - name-particle: ""
-    family-names: "rcmello"
+  - name-particle: "Ricardo"
+    family-names: "Coutinho Mello"
 keywords:
   - "educação superior"
   - "administração"
