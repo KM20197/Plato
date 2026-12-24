@@ -64,12 +64,38 @@ const $ = (s) => document.querySelector(s);
 const app = $('#app');
 const btnSair = $('#btnSair');
 let timerId = null;
-let estado = { token: sessionStorage.getItem('platao_token'), turma: sessionStorage.getItem('platao_turma') || '' };
+const urlParams = new URLSearchParams(window.location.search);
+let moduloDesejado = (urlParams.get('modulo') || '').trim();
+let estado = {
+  token: sessionStorage.getItem('platao_token'),
+  turma: sessionStorage.getItem('platao_turma') || '',
+  codigoKey: sessionStorage.getItem('platao_codigo_key') || '',
+};
+
+function draftKey(questaoId, etapa) {
+  const who = estado.codigoKey || estado.turma || 'anon';
+  return 'platao_draft:' + who + ':' + questaoId + ':' + etapa;
+}
+
+function salvarDraft(questaoId, etapa, dados) {
+  try { localStorage.setItem(draftKey(questaoId, etapa), JSON.stringify(dados)); } catch {}
+}
+
+function carregarDraft(questaoId, etapa) {
+  try {
+    const raw = localStorage.getItem(draftKey(questaoId, etapa));
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+}
+
+function limparDraft(questaoId, etapa) {
+  try { localStorage.removeItem(draftKey(questaoId, etapa)); } catch {}
+}
 
 function sair() {
   clearInterval(timerId);
   sessionStorage.clear();
-  estado = { token: null, turma: '' };
+  estado = { token: null, turma: '', codigoKey: '' };
   renderLogin();
 }
 btnSair.addEventListener('click', sair);
@@ -94,6 +120,7 @@ function renderLogin() {
   app.innerHTML = \`
     <section class="card">
       <h2>Acesso do Estudante</h2>
+      \${moduloDesejado ? '<div class="callout"><strong>Módulo selecionado pelo link/QR Code:</strong> <span class="badge">' + esc(moduloDesejado) + '</span> — informe seu código para acessá-lo diretamente.</div>' : ''}
       <p class="muted">Informe o código individual fornecido pelo docente. Em computadores do laboratório, clique sempre em <strong>Sair e limpar sessão</strong> ao finalizar.</p>
       <form id="fLogin" novalidate>
         <label><strong>Código da disciplina</strong><br><input id="codigo" type="text" autocomplete="off" placeholder="Ex.: ADM-2026-042"></label>
@@ -123,9 +150,10 @@ function renderLogin() {
     }
     try {
       const res = await api('/api/entrar', { method: 'POST', body: JSON.stringify({ codigo: codigoVal, aceite_privacidade: true }) });
-      estado.token = res.token; estado.turma = res.turma;
+      estado.token = res.token; estado.turma = res.turma; estado.codigoKey = codigoVal.toUpperCase();
       sessionStorage.setItem('platao_token', res.token);
       sessionStorage.setItem('platao_turma', res.turma);
+      sessionStorage.setItem('platao_codigo_key', estado.codigoKey);
       renderModulos();
     } catch (err) { $('#msg').textContent = err.message; }
   };
@@ -142,11 +170,13 @@ async function renderModulos() {
       return;
     }
     app.innerHTML = '<h2 style="margin-top:0">Módulos · Turma ' + esc(estado.turma) + '</h2>' + modulos.map((m) => {
+      const destacado = moduloDesejado && m.id === moduloDesejado;
       const prazo = m.fecha_em ? new Date(m.fecha_em).toLocaleString('pt-BR') : 'Sem data limite';
       const badgeClass = m.concluido ? 'ok' : (m.aberto ? '' : 'warn');
       const statusTxt = m.concluido ? 'Concluído (' + m.respondidas + '/' + m.total_questoes + ')' : (m.aberto ? (m.iniciado ? 'Em andamento (' + m.respondidas + '/' + m.total_questoes + ')' : 'Disponível') : 'Fechado / Aguardando abertura');
-      return \`<article class="card">
-        <div class="row"><strong>\${esc(m.titulo)}</strong><span class="badge \${badgeClass}">\${statusTxt}</span></div>
+      const estiloCard = destacado ? ' style="border:2px solid var(--primary);box-shadow:0 4px 14px rgba(31,111,84,.16)"' : '';
+      return \`<article class="card"\${estiloCard}>
+        <div class="row"><strong>\${esc(m.titulo)}\${destacado ? ' <span class="badge ok">Selecionado</span>' : ''}</strong><span class="badge \${badgeClass}">\${statusTxt}</span></div>
         <p class="muted" style="margin:6px 0">Prazo geral: \${prazo} · Janela individual após iniciar: \${m.duracao_min} min</p>
         \${m.protocolo ? '<p class="muted">Protocolo de entrega: <strong>' + esc(m.protocolo) + '</strong></p>' : ''}
         <div class="row">
@@ -175,17 +205,22 @@ async function iniciarModulo(moduloId) {
   }
 }
 
-function iniciarCronometro(expiraEm) {
+function iniciarCronometro(expiraEm, aoExpirar) {
   clearInterval(timerId);
   const el = $('#timer');
   if (!el || !expiraEm) return;
   const fim = Date.parse(expiraEm);
+  let disparou = false;
   const tick = () => {
     const rest = Math.max(0, Math.floor((fim - Date.now()) / 1000));
     const min = String(Math.floor(rest / 60)).padStart(2, '0');
     const seg = String(rest % 60).padStart(2, '0');
-    el.textContent = 'Tempo restante: ' + min + ':' + seg;
-    if (rest === 0) clearInterval(timerId);
+    el.textContent = rest === 0 ? 'Tempo esgotado' : ('Tempo restante: ' + min + ':' + seg);
+    if (rest === 0 && !disparou) {
+      disparou = true;
+      clearInterval(timerId);
+      if (typeof aoExpirar === 'function') aoExpirar();
+    }
   };
   tick();
   timerId = setInterval(tick, 1000);
@@ -224,32 +259,45 @@ function renderQuestao(moduloId, d) {
         <div id="msg" class="err"></div>
       </form>
     </section>\`;
-  iniciarCronometro(d.expira_em);
   const just = $('#just');
+  const draft = carregarDraft(d.questao.id, 'inicial');
+  if (draft) {
+    if (draft.texto) just.value = draft.texto;
+    if (draft.escolha !== null && draft.escolha !== undefined) {
+      const rdo = app.querySelector('input[name=alt][value="' + draft.escolha + '"]');
+      if (rdo) rdo.checked = true;
+    }
+    $('#cont').textContent = just.value.trim().length + ' / 1000 caracteres (mínimo 200)';
+  }
+  const persistirInicial = () => {
+    const esc = app.querySelector('input[name=alt]:checked');
+    salvarDraft(d.questao.id, 'inicial', { escolha: esc ? Number(esc.value) : null, texto: just.value });
+  };
+  app.querySelectorAll('input[name=alt]').forEach((r) => r.addEventListener('change', persistirInicial));
   just.addEventListener('paste', () => { colou = 1; });
-  just.addEventListener('input', () => { $('#cont').textContent = just.value.trim().length + ' / 1000 caracteres (mínimo 200)'; });
+  just.addEventListener('input', () => {
+    $('#cont').textContent = just.value.trim().length + ' / 1000 caracteres (mínimo 200)';
+    persistirInicial();
+  });
 
-  $('#fQ').onsubmit = async (e) => {
-    e.preventDefault();
+  const enviarInicial = async (autoEnvio) => {
     $('#msg').textContent = '';
     const escolhido = app.querySelector('input[name=alt]:checked');
-    if (!escolhido) {
-      $('#msg').textContent = 'Selecione uma alternativa antes de enviar sua justificativa.';
-      return;
-    }
     const justTxt = just.value.trim();
-    if (justTxt.length < 200) {
-      $('#msg').textContent = 'A justificativa deve ter pelo menos 200 caracteres (você digitou ' + justTxt.length + ').';
-      just.focus();
+    if (!escolhido || justTxt.length < 200 || justTxt.length > 1000) {
+      if (autoEnvio) {
+        app.querySelectorAll('input[name=alt], #just, #fQ button[type=submit]').forEach((el) => { el.disabled = true; });
+        $('#msg').textContent = 'Tempo esgotado! Seu rascunho foi preservado localmente neste navegador, mas não atingiu o mínimo de 200 caracteres/alternativa para envio automático.';
+      } else {
+        if (!escolhido) $('#msg').textContent = 'Selecione uma alternativa antes de enviar sua justificativa.';
+        else if (justTxt.length < 200) { $('#msg').textContent = 'A justificativa deve ter pelo menos 200 caracteres (você digitou ' + justTxt.length + ').'; just.focus(); }
+        else { $('#msg').textContent = 'A justificativa deve ter no máximo 1.000 caracteres (você digitou ' + justTxt.length + ').'; just.focus(); }
+      }
       return;
     }
-    if (justTxt.length > 1000) {
-      $('#msg').textContent = 'A justificativa deve ter no máximo 1.000 caracteres (você digitou ' + justTxt.length + ').';
-      just.focus();
-      return;
-    }
-    const btn = e.target.querySelector('button[type=submit]');
+    const btn = $('#fQ button[type=submit]');
     btn.disabled = true;
+    if (autoEnvio) $('#msg').textContent = 'Tempo esgotado — enviando automaticamente sua resposta preenchida…';
     try {
       document.removeEventListener('visibilitychange', onVis);
       const res = await api('/api/tentativas/inicial', {
@@ -264,12 +312,16 @@ function renderQuestao(moduloId, d) {
           trocas_aba: trocas,
         }),
       });
+      limparDraft(d.questao.id, 'inicial');
       renderConfronto(moduloId, { ...d, etapa: 'confronto', tentativa_id: res.tentativa_id, confronto: res.confronto, escolha_visual_inicial: Number(escolhido.value) });
     } catch (err) {
       btn.disabled = false;
       $('#msg').textContent = err.message;
     }
   };
+
+  iniciarCronometro(d.expira_em, () => enviarInicial(true));
+  $('#fQ').onsubmit = (e) => { e.preventDefault(); enviarInicial(false); };
 }
 
 function renderConfronto(moduloId, d) {
@@ -304,37 +356,51 @@ function renderConfronto(moduloId, d) {
         <div id="msg" class="err"></div>
       </form>
     </section>\`;
-  iniciarCronometro(d.expira_em);
   const rep = $('#rep');
-  rep.addEventListener('input', () => { $('#contR').textContent = rep.value.trim().length + ' / 800 caracteres (mínimo 3)'; });
+  const draftRep = carregarDraft(d.questao.id, 'replica');
+  if (draftRep) {
+    if (draftRep.texto) rep.value = draftRep.texto;
+    if (draftRep.escolha !== null && draftRep.escolha !== undefined) {
+      const rdo = app.querySelector('input[name=altFinal][value="' + draftRep.escolha + '"]');
+      if (rdo) rdo.checked = true;
+    }
+    $('#contR').textContent = rep.value.trim().length + ' / 800 caracteres (mínimo 3)';
+  }
+  const persistirReplica = () => {
+    const sel = app.querySelector('input[name=altFinal]:checked');
+    salvarDraft(d.questao.id, 'replica', { escolha: sel ? Number(sel.value) : null, texto: rep.value });
+  };
+  app.querySelectorAll('input[name=altFinal]').forEach((r) => r.addEventListener('change', persistirReplica));
+  rep.addEventListener('input', () => {
+    $('#contR').textContent = rep.value.trim().length + ' / 800 caracteres (mínimo 3)';
+    persistirReplica();
+  });
 
-  $('#fRep').onsubmit = async (e) => {
-    e.preventDefault();
+  const enviarReplica = async (autoEnvio) => {
     $('#msg').textContent = '';
     const altSel = app.querySelector('input[name=altFinal]:checked');
-    if (!altSel) {
-      $('#msg').textContent = 'Selecione sua alternativa final antes de confirmar.';
-      return;
-    }
     const repTxt = rep.value.trim();
-    if (repTxt.length < 3) {
-      $('#msg').textContent = 'A réplica deve ter pelo menos 3 caracteres (você digitou ' + repTxt.length + ').';
-      rep.focus();
-      return;
-    }
-    if (repTxt.length > 800) {
-      $('#msg').textContent = 'A réplica deve ter no máximo 800 caracteres (você digitou ' + repTxt.length + ').';
-      rep.focus();
+    if (!altSel || repTxt.length < 3 || repTxt.length > 800) {
+      if (autoEnvio) {
+        app.querySelectorAll('input[name=altFinal], #rep, #fRep button[type=submit]').forEach((el) => { el.disabled = true; });
+        $('#msg').textContent = 'Tempo esgotado! Seu rascunho foi salvo localmente neste navegador, mas não atingiu o mínimo de 3 caracteres/alternativa para envio automático.';
+      } else {
+        if (!altSel) $('#msg').textContent = 'Selecione sua alternativa final antes de confirmar.';
+        else if (repTxt.length < 3) { $('#msg').textContent = 'A réplica deve ter pelo menos 3 caracteres (você digitou ' + repTxt.length + ').'; rep.focus(); }
+        else { $('#msg').textContent = 'A réplica deve ter no máximo 800 caracteres (você digitou ' + repTxt.length + ').'; rep.focus(); }
+      }
       return;
     }
     const escolhaFinal = Number(altSel.value);
-    const btn = e.target.querySelector('button[type=submit]');
+    const btn = $('#fRep button[type=submit]');
     btn.disabled = true;
+    if (autoEnvio) $('#msg').textContent = 'Tempo esgotado — enviando automaticamente sua decisão final…';
     try {
       const res = await api('/api/tentativas/replica', {
         method: 'POST',
         body: JSON.stringify({ tentativa_id: d.tentativa_id, escolha_visual_final: escolhaFinal, replica: repTxt }),
       });
+      limparDraft(d.questao.id, 'replica');
       if (res.concluido) renderProtocolo(res, moduloId);
       else iniciarModulo(moduloId);
     } catch (err) {
@@ -342,6 +408,9 @@ function renderConfronto(moduloId, d) {
       $('#msg').textContent = err.message;
     }
   };
+
+  iniciarCronometro(d.expira_em, () => enviarReplica(true));
+  $('#fRep').onsubmit = (e) => { e.preventDefault(); enviarReplica(false); };
 }
 
 async function renderProtocolo(d, moduloId) {

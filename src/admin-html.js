@@ -64,6 +64,9 @@ export const ADMIN_HTML = `<!doctype html>
   .msg-err { color:var(--err); font-weight:600; margin-top:8px; }
   .mono { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:.84rem; }
   .hide { display:none !important; }
+  .modal-bg { position:fixed; inset:0; background:rgba(15,23,42,.55); display:flex; align-items:center; justify-content:center; padding:16px; z-index:999; }
+  .modal-box { background:#fff; border-radius:12px; padding:22px; max-width:420px; width:100%; box-shadow:0 12px 32px rgba(15,23,42,.25); text-align:center; }
+  #qrSvgWrap svg { width:260px; height:260px; max-width:100%; height:auto; display:block; margin:12px auto; border:1px solid var(--bd); border-radius:8px; background:#fff; }
   @media (max-width:720px) { .rev-grid { grid-template-columns:1fr; } header button { padding:7px 10px; font-size:.83rem; } }
 </style>
 </head>
@@ -139,7 +142,7 @@ export const ADMIN_HTML = `<!doctype html>
 
       <div class="card">
         <h3 style="margin-top:0">Módulos ativos</h3>
-        <div class="scroll-x"><table id="tblModulos"><thead><tr><th>ID</th><th>Título</th><th>Prazo</th><th>Iniciadas</th><th>Concluídas</th><th>Média</th></tr></thead><tbody></tbody></table></div>
+        <div class="scroll-x"><table id="tblModulos"><thead><tr><th>ID</th><th>Título</th><th>Prazo</th><th>Iniciadas</th><th>Concluídas</th><th>Média</th><th>QR Code</th></tr></thead><tbody></tbody></table></div>
       </div>
     </div>
 
@@ -306,6 +309,20 @@ export const ADMIN_HTML = `<!doctype html>
     </div>
   </section>
 </main>
+
+<div id="qrModal" class="modal-bg hide" role="dialog" aria-modal="true" aria-labelledby="qrTitle">
+  <div class="modal-box">
+    <h3 id="qrTitle" style="margin-top:0;color:var(--navy)">QR Code do Módulo</h3>
+    <div id="qrSvgWrap"></div>
+    <p class="mono" id="qrUrlTxt" style="word-break:break-all;background:#f4f6f9;padding:8px;border-radius:6px;margin:8px 0"></p>
+    <div class="row" style="justify-content:center;margin-top:12px">
+      <button id="btnQrCopiar" type="button">Copiar link</button>
+      <button id="btnQrBaixar" class="teal" type="button">Baixar SVG</button>
+      <button id="btnQrFechar" class="sec" type="button">Fechar</button>
+    </div>
+    <div id="qrMsg" class="muted" style="margin-top:8px"></div>
+  </div>
+</div>
 
 <script>
 const $ = (s) => document.querySelector(s);
@@ -566,8 +583,13 @@ function renderResumo(d) {
         <td>\${m.sessoes_iniciadas}</td>
         <td>\${m.sessoes_concluidas}</td>
         <td>\${m.media_nota !== null && m.media_nota !== undefined ? Number(m.media_nota).toFixed(1) : '—'}</td>
+        <td><button type="button" class="sec" data-qr-mod="\${esc(m.id)}" data-qr-tit="\${esc(m.titulo)}" style="padding:5px 9px;font-size:.82rem">QR Code</button></td>
       </tr>\`).join('')
-    : '<tr><td colspan="6" class="muted">Nenhum módulo publicado.</td></tr>';
+    : '<tr><td colspan="7" class="muted">Nenhum módulo publicado.</td></tr>';
+
+  tbM.querySelectorAll('[data-qr-mod]').forEach((b) => {
+    b.onclick = () => abrirQrModal(b.dataset.qrMod, b.dataset.qrTit);
+  });
 
   const limPct = Math.min(100, Math.round((d.limites.total_codigos_semestre / Math.max(1, d.limites.max_alunos_semestre)) * 100));
   $('#limitesInfo').innerHTML = \`
@@ -1106,6 +1128,210 @@ $('#fApagar').onsubmit = async (e) => {
   } catch (err) {
     setMsg($('#delMsg'), 'err', err.message);
   }
+};
+
+// Gerador original (MIT) de QR Code em SVG puro — Byte mode, ECC Nível L, Versões 1 a 6 (até 134 bytes)
+const QR_GF_EXP = new Uint8Array(512);
+const QR_GF_LOG = new Uint8Array(256);
+(() => {
+  let x = 1;
+  for (let i = 0; i < 255; i++) {
+    QR_GF_EXP[i] = x;
+    QR_GF_LOG[x] = i;
+    x <<= 1;
+    if (x & 0x100) x ^= 0x11d;
+  }
+  for (let i = 255; i < 512; i++) QR_GF_EXP[i] = QR_GF_EXP[i - 255];
+})();
+
+function qrGfMul(a, b) {
+  return (a === 0 || b === 0) ? 0 : QR_GF_EXP[QR_GF_LOG[a] + QR_GF_LOG[b]];
+}
+
+function qrRsGenPoly(deg) {
+  let poly = [1];
+  for (let i = 0; i < deg; i++) {
+    const next = new Array(poly.length + 1).fill(0);
+    const factor = QR_GF_EXP[i];
+    for (let j = 0; j < poly.length; j++) {
+      next[j] ^= poly[j];
+      next[j + 1] ^= qrGfMul(poly[j], factor);
+    }
+    poly = next;
+  }
+  return poly;
+}
+
+function qrRsEncode(data, ecLen) {
+  const gen = qrRsGenPoly(ecLen);
+  const res = new Uint8Array(ecLen);
+  for (let i = 0; i < data.length; i++) {
+    const coef = data[i] ^ res[0];
+    res.copyWithin(0, 1);
+    res[ecLen - 1] = 0;
+    if (coef !== 0) {
+      for (let j = 0; j < ecLen; j++) res[j] ^= qrGfMul(gen[j + 1], coef);
+    }
+  }
+  return res;
+}
+
+// [version, dataCodewords, ecPerBlock, numBlocks, alignPositions]
+const QR_SPECS_L = [
+  null,
+  [1, 19, 7, 1, []],
+  [2, 34, 10, 1, [6, 18]],
+  [3, 55, 15, 1, [6, 22]],
+  [4, 80, 20, 1, [6, 26]],
+  [5, 108, 26, 1, [6, 30]],
+  [6, 136, 18, 2, [6, 34]],
+];
+
+function gerarQrSvg(texto) {
+  const bytes = new TextEncoder().encode(String(texto));
+  let spec = null;
+  for (let v = 1; v < QR_SPECS_L.length; v++) {
+    if (bytes.length + 2 <= QR_SPECS_L[v][1]) { spec = QR_SPECS_L[v]; break; }
+  }
+  if (!spec) throw new Error('Texto longo demais para QR Code V1-V6.');
+  const [ver, dataCap, ecLen, blocks, align] = spec;
+  const size = ver * 4 + 17;
+
+  // Monta bitstream (modo Byte 0100 + tamanho 8 bits + dados + terminador + padding)
+  const bits = [];
+  const pushBits = (val, n) => { for (let i = n - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
+  pushBits(0b0100, 4);
+  pushBits(bytes.length, 8);
+  for (const b of bytes) pushBits(b, 8);
+  pushBits(0, Math.min(4, dataCap * 8 - bits.length));
+  while (bits.length % 8 !== 0) bits.push(0);
+  const codewords = [];
+  for (let i = 0; i < bits.length; i += 8) {
+    let cw = 0;
+    for (let j = 0; j < 8; j++) cw = (cw << 1) | bits[i + j];
+    codewords.push(cw);
+  }
+  const padBytes = [0xec, 0x11];
+  for (let p = 0; codewords.length < dataCap; p++) codewords.push(padBytes[p % 2]);
+
+  // Divide em blocos e gera ECC
+  const dataPerBlock = dataCap / blocks;
+  const dataBlocks = [], ecBlocks = [];
+  for (let b = 0; b < blocks; b++) {
+    const slice = codewords.slice(b * dataPerBlock, (b + 1) * dataPerBlock);
+    dataBlocks.push(slice);
+    ecBlocks.push(qrRsEncode(slice, ecLen));
+  }
+  const finalBytes = [];
+  for (let i = 0; i < dataPerBlock; i++) for (let b = 0; b < blocks; b++) finalBytes.push(dataBlocks[b][i]);
+  for (let i = 0; i < ecLen; i++) for (let b = 0; b < blocks; b++) finalBytes.push(ecBlocks[b][i]);
+
+  // Matriz + padrões funcionais
+  const mat = Array.from({ length: size }, () => Array(size).fill(null));
+  const reserved = Array.from({ length: size }, () => Array(size).fill(false));
+  const setMod = (r, c, v, res = true) => {
+    if (r < 0 || c < 0 || r >= size || c >= size) return;
+    mat[r][c] = v ? 1 : 0;
+    if (res) reserved[r][c] = true;
+  };
+  const placeFinder = (r0, c0) => {
+    for (let r = -1; r <= 7; r++) {
+      for (let c = -1; c <= 7; c++) {
+        const inB = r >= 0 && r <= 6 && c >= 0 && c <= 6;
+        const dark = inB && (r === 0 || r === 6 || c === 0 || c === 6 || (r >= 2 && r <= 4 && c >= 2 && c <= 4));
+        setMod(r0 + r, c0 + c, dark);
+      }
+    }
+  };
+  placeFinder(0, 0);
+  placeFinder(0, size - 7);
+  placeFinder(size - 7, 0);
+  for (let i = 8; i < size - 8; i++) {
+    setMod(6, i, i % 2 === 0);
+    setMod(i, 6, i % 2 === 0);
+  }
+  setMod(size - 8, 8, true); // dark module
+  if (align.length) {
+    for (const r of align) {
+      for (const c of align) {
+        if (reserved[r][c]) continue;
+        for (let dr = -2; dr <= 2; dr++) {
+          for (let dc = -2; dc <= 2; dc++) {
+            const dark = Math.max(Math.abs(dr), Math.abs(dc)) !== 1;
+            setMod(r + dr, c + dc, dark);
+          }
+        }
+      }
+    }
+  }
+  // Reserva formato
+  for (let i = 0; i < 9; i++) { reserved[8][i] = true; reserved[i][8] = true; }
+  for (let i = 0; i < 8; i++) { reserved[8][size - 1 - i] = true; reserved[size - 1 - i][8] = true; }
+
+  // Preenche bits em ziguezague + máscara 0 ((r+c)%2==0)
+  const bitStream = [];
+  for (const byte of finalBytes) for (let i = 7; i >= 0; i--) bitStream.push((byte >>> i) & 1);
+  let bi = 0;
+  let up = true;
+  for (let col = size - 1; col > 0; col -= 2) {
+    if (col === 6) col--;
+    for (let step = 0; step < size; step++) {
+      const r = up ? (size - 1 - step) : step;
+      for (let dc = 0; dc < 2; dc++) {
+        const c = col - dc;
+        if (!reserved[r][c]) {
+          const bit = bi < bitStream.length ? bitStream[bi++] : 0;
+          mat[r][c] = bit ^ (((r + c) % 2 === 0) ? 1 : 0);
+        }
+      }
+    }
+    up = !up;
+  }
+
+  // Format info para ECC L (01) + máscara 0 (000) com BCH + máscara 101010000010010 -> 0x77c4
+  const fmt = 0x77c4;
+  for (let i = 0; i < 15; i++) {
+    const bit = (fmt >>> i) & 1;
+    if (i < 6) mat[i][8] = bit;
+    else if (i < 8) mat[i + 1][8] = bit;
+    else mat[size - 15 + i][8] = bit;
+
+    if (i < 8) mat[8][size - 1 - i] = bit;
+    else if (i < 9) mat[8][15 - i] = bit;
+    else mat[8][14 - i] = bit;
+  }
+
+  const quiet = 4;
+  const dim = size + quiet * 2;
+  let path = '';
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
+      if (mat[r][c]) path += 'M' + (c + quiet) + ',' + (r + quiet) + 'h1v1h-1z';
+    }
+  }
+  return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + dim + ' ' + dim + '" shape-rendering="crispEdges"><rect width="' + dim + '" height="' + dim + '" fill="#ffffff"/><path d="' + path + '" fill="#162b22"/></svg>';
+}
+
+let qrAtual = { modId: '', url: '', svg: '' };
+function abrirQrModal(modId, titulo) {
+  const url = window.location.origin + '/?modulo=' + encodeURIComponent(modId);
+  const svg = gerarQrSvg(url);
+  qrAtual = { modId, url, svg };
+  $('#qrTitle').textContent = 'QR Code · ' + titulo;
+  $('#qrSvgWrap').innerHTML = svg;
+  $('#qrUrlTxt').textContent = url;
+  $('#qrMsg').textContent = '';
+  $('#qrModal').classList.remove('hide');
+}
+$('#btnQrFechar').onclick = () => $('#qrModal').classList.add('hide');
+$('#qrModal').onclick = (e) => { if (e.target === $('#qrModal')) $('#qrModal').classList.add('hide'); };
+$('#btnQrCopiar').onclick = async () => {
+  await navigator.clipboard?.writeText(qrAtual.url);
+  $('#qrMsg').textContent = 'Link copiado para a área de transferência!';
+};
+$('#btnQrBaixar').onclick = () => {
+  baixarArquivo('qrcode-' + qrAtual.modId + '.svg', qrAtual.svg, 'image/svg+xml;charset=utf-8');
+  $('#qrMsg').textContent = 'Arquivo SVG baixado!';
 };
 
 inicializar();

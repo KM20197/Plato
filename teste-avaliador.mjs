@@ -7,6 +7,7 @@ import {
   validarAvaliacaoJson,
   verificarTrechoNoTexto,
 } from './src/avaliador.js';
+import { detectaVazamentoGabarito, montarPromptConfronto } from './src/confronto.js';
 
 let falhas = 0;
 async function caso(nome, fn) {
@@ -221,6 +222,16 @@ await caso('resposta sem JSON aciona retry automático e recupera', async () => 
   const r = await avaliarTentativaComIA(env, itemBase, { usoAtual: 0 });
   assert.equal(r.status, 'ok');
   assert.ok(chamadas >= 2);
+});
+
+// 15. Anti-vazamento no confronto socrático
+await caso('prompt e filtro anti-vazamento bloqueiam revelação de gabarito', () => {
+  const prompt = montarPromptConfronto();
+  assert.ok(/NUNCA revele/i.test(prompt));
+  assert.ok(/A, B, C ou D/i.test(prompt));
+  assert.equal(detectaVazamentoGabarito('Você acertou! A alternativa correta é B.'), true);
+  assert.equal(detectaVazamentoGabarito('Escolha a opção C para maximizar o VPL.'), true);
+  assert.equal(detectaVazamentoGabarito('Como sua decisão lida com o prazo de recomposição de caixa em 2 anos?'), false);
 });
 
 console.log('falhas (teste-avaliador):', falhas);

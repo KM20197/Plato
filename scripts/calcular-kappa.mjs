@@ -63,6 +63,24 @@ export function calcularKappaQuadratico(pares) {
   return Math.round((1 - (num / den)) * 10000) / 10000;
 }
 
+export function construirMatrizConfusao(pares) {
+  const M = Array.from({ length: N_CATEGORIAS }, () => Array(N_CATEGORIAS).fill(0));
+  for (const [a, b] of pares) {
+    if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || a > 3 || b < 0 || b > 3) continue;
+    M[a][b]++;
+  }
+  return M;
+}
+
+function imprimirMatriz(titulo, M) {
+  console.log(`  Matriz de confusão — ${titulo} (linhas=IA, cols=Docente):`);
+  console.log('        D0  D1  D2  D3');
+  for (let i = 0; i < N_CATEGORIAS; i++) {
+    const vals = M[i].map((v) => String(v).padStart(3, ' ')).join(' ');
+    console.log(`  IA${i}  ${vals}`);
+  }
+}
+
 export function analisarCsvCalibracao(conteudoCsv) {
   const limpo = String(conteudoCsv ?? '').replace(/^\uFEFF/, '');
   const linhas = limpo.split(/\r?\n/).filter((l) => l.trim() !== '');
@@ -103,14 +121,21 @@ export function analisarCsvCalibracao(conteudoCsv) {
   const resultados = {};
   for (const c of CRITERIOS) {
     const k = calcularKappaQuadratico(porCriterio[c]);
-    resultados[c] = { n: porCriterio[c].length, kappa: k };
+    const abaixo = k !== null && k < LIMIAR_APROVACAO;
+    resultados[c] = {
+      n: porCriterio[c].length,
+      kappa: k,
+      abaixo_limiar: abaixo,
+      matriz: construirMatrizConfusao(porCriterio[c]),
+    };
   }
   const kappaGlobal = calcularKappaQuadratico(todosPares);
-  const parecer = (kappaGlobal !== null && kappaGlobal >= LIMIAR_APROVACAO)
+  const criteriosAbaixo = CRITERIOS.filter((c) => resultados[c].abaixo_limiar);
+  const parecer = (kappaGlobal !== null && kappaGlobal >= LIMIAR_APROVACAO && criteriosAbaixo.length === 0)
     ? 'Aprovado'
     : 'Requer ajuste de prompt/modelo';
 
-  return { criterios: resultados, global: { n: todosPares.length, kappa: kappaGlobal }, parecer };
+  return { criterios: resultados, criterios_abaixo: criteriosAbaixo, global: { n: todosPares.length, kappa: kappaGlobal }, parecer };
 }
 
 const isMain = process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, '/').split('/').pop());
@@ -121,7 +146,9 @@ if (isMain && process.argv[2]) {
   for (const c of CRITERIOS) {
     const r = rel.criterios[c];
     const fmt = r.kappa === null ? '—' : r.kappa.toFixed(4);
-    console.log(`- ${c.padEnd(12)} : κ = ${fmt} (n = ${r.n})`);
+    const alerta = r.abaixo_limiar ? '  [ABAIXO DE 0.70 — ajustar prompt]' : '';
+    console.log(`- ${c.padEnd(12)} : κ = ${fmt} (n = ${r.n})${alerta}`);
+    imprimirMatriz(c, r.matriz);
   }
   console.log('--------------------------------------------------------------');
   const fmtG = rel.global.kappa === null ? '—' : rel.global.kappa.toFixed(4);
