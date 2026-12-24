@@ -54,30 +54,144 @@ export function verificarTrechoNoTexto(trecho, textoAluno) {
   return (achadas / palavrasTrecho.length) >= 0.4;
 }
 
-export function extrairJsonObjeto(bruto) {
-  const semPensamento = String(bruto ?? '')
+const JSON_SCHEMA_AVALIACAO = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['criterios', 'alerta_manipulacao', 'alerta_incoerencia', 'observacao', 'feedback_formativo'],
+  properties: {
+    criterios: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['conceitos', 'dados', 'comparacao', 'confronto'],
+      properties: {
+        conceitos: { type: 'object', required: ['nivel', 'trecho'], properties: { nivel: { type: 'integer', minimum: 0, maximum: 3 }, trecho: { type: 'string' } } },
+        dados: { type: 'object', required: ['nivel', 'trecho'], properties: { nivel: { type: 'integer', minimum: 0, maximum: 3 }, trecho: { type: 'string' } } },
+        comparacao: { type: 'object', required: ['nivel', 'trecho'], properties: { nivel: { type: 'integer', minimum: 0, maximum: 3 }, trecho: { type: 'string' } } },
+        confronto: { type: 'object', required: ['nivel', 'trecho'], properties: { nivel: { type: 'integer', minimum: 0, maximum: 3 }, trecho: { type: 'string' } } },
+      },
+    },
+    alerta_manipulacao: { type: 'boolean' },
+    alerta_incoerencia: { type: 'boolean' },
+    observacao: { type: 'string' },
+    feedback_formativo: { type: 'string' },
+  },
+};
+
+function limparTextoIA(bruto) {
+  return String(bruto ?? '')
     .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/```(?:json)?/gi, '')
+    .replace(/```/g, '')
     .trim();
-  const limpo = semPensamento
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/i, '')
-    .trim();
+}
+
+function encontrarUltimoObjetoBalanceado(texto) {
+  let depth = 0;
+  let inicio = -1;
+  let emString = false;
+  let escape = false;
+  let ultimo = null;
+
+  for (let i = 0; i < texto.length; i++) {
+    const ch = texto[i];
+    if (emString) {
+      if (escape) { escape = false; continue; }
+      if (ch === '\\') { escape = true; continue; }
+      if (ch === '"') emString = false;
+      continue;
+    }
+    if (ch === '"') { emString = true; continue; }
+    if (ch === '{') {
+      if (depth === 0) inicio = i;
+      depth++;
+    } else if (ch === '}') {
+      if (depth > 0) {
+        depth--;
+        if (depth === 0 && inicio !== -1) {
+          ultimo = texto.slice(inicio, i + 1);
+          inicio = -1;
+        }
+      }
+    }
+  }
+  if (ultimo) return ultimo;
+  const ini = texto.indexOf('{');
+  const fim = texto.lastIndexOf('}');
+  if (ini !== -1 && fim > ini) return texto.slice(ini, fim + 1);
+  return null;
+}
+
+export function repararJsonIA(texto) {
+  let s = String(texto ?? '');
+  // (a) Remove vírgulas finais antes de } ou ]
+  s = s.replace(/,\s*([}\]])/g, '$1');
+  // (b) Substitui quebras de linha literais dentro de strings JSON por espaço
+  let out = '';
+  let emString = false;
+  let escape = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (emString) {
+      if (escape) {
+        out += ch;
+        escape = false;
+        continue;
+      }
+      if (ch === '\\') {
+        out += ch;
+        escape = true;
+        continue;
+      }
+      if (ch === '\r' || ch === '\n') {
+        out += ' ';
+        continue;
+      }
+      if (ch === '"') {
+        // (c) Heurística: verifica se esta aspa realmente fecha o valor string ou é aspa interna
+        const resto = s.slice(i + 1);
+        if (/^\s*([,}\]:])/.test(resto)) {
+          emString = false;
+          out += ch;
+        } else {
+          out += '\\"';
+        }
+        continue;
+      }
+      out += ch;
+    } else {
+      if (ch === '"') emString = true;
+      out += ch;
+    }
+  }
+  return out.replace(/,\s*([}\]])/g, '$1');
+}
+
+export function extrairJsonObjeto(bruto) {
+  if (bruto && typeof bruto === 'object' && !Array.isArray(bruto)) {
+    return bruto;
+  }
+  const limpo = limparTextoIA(bruto);
   try {
     const direto = JSON.parse(limpo);
     if (direto && typeof direto === 'object' && !Array.isArray(direto)) return direto;
-  } catch { /* tenta localizar chaves externas */ }
+  } catch { /* continua para balanceamento/reparo */ }
 
-  const ini = limpo.indexOf('{');
-  const fim = limpo.lastIndexOf('}');
-  if (ini === -1 || fim <= ini) {
+  const candidato = encontrarUltimoObjetoBalanceado(limpo);
+  if (!candidato) {
     throw new Error('JSON não encontrado na resposta da IA.');
   }
-  const obj = JSON.parse(limpo.slice(ini, fim + 1));
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+  try {
+    const obj = JSON.parse(candidato);
+    if (obj && typeof obj === 'object' && !Array.isArray(obj)) return obj;
+  } catch { /* tenta reparo defensivo */ }
+
+  const reparado = repararJsonIA(candidato);
+  const objRep = JSON.parse(reparado);
+  if (!objRep || typeof objRep !== 'object' || Array.isArray(objRep)) {
     throw new Error('Resposta JSON não é um objeto.');
   }
-  return obj;
+  return objRep;
 }
 
 function normalizarNivel(valor) {
@@ -164,7 +278,8 @@ function montarPrompts(item) {
     'RÉPLICAS CURTAS: O estudante pode enviar réplicas curtas (ex.: "sim", "não", "mantenho"). Aceite-as normalmente SEM marcar alerta_incoerencia nem flag_revisao apenas por serem curtas. Avalie a coerência global entre justificativa inicial, decisão final e réplica.',
     'Se a justificativa/réplica contradisser completamente a alternativa final escolhida, marcar alerta_incoerencia=true.',
     'FEEDBACK FORMATIVO: Inclua "feedback_formativo" com 2 a 4 frases diretas em português (pt-BR) sobre os acertos e lacunas conceituais do aluno. É ESTRITAMENTE PROIBIDO revelar qual é a alternativa correta, citar sua letra ou expor o gabarito.',
-    'Responda SOMENTE com um objeto JSON válido (sem texto extra):',
+    'FORMATO ESTRITO: Retorne APENAS um objeto JSON válido, sem texto antes ou depois e sem bloco markdown.',
+    'NÃO use aspas duplas dentro dos valores de texto (use aspas simples \'...\' ou travessões) e NÃO insira quebras de linha literais dentro de strings.',
     '{"criterios":{"conceitos":{"nivel":0,"trecho":"citação literal curta"},"dados":{"nivel":0,"trecho":"..."},"comparacao":{"nivel":0,"trecho":"..."},"confronto":{"nivel":0,"trecho":"..."}},"alerta_manipulacao":false,"alerta_incoerencia":false,"observacao":"até 1 frase","feedback_formativo":"2 a 4 frases sem revelar o gabarito"}',
   ].join('\n');
 
@@ -185,14 +300,19 @@ function montarPrompts(item) {
   return { sistema, usuario };
 }
 
-function extrairTextoRespostaWorkersAI(res) {
-  return String(
-    res?.response
-    ?? res?.choices?.[0]?.message?.content
-    ?? res?.choices?.[0]?.message?.reasoning_content
-    ?? res?.reasoning_content
-    ?? ''
-  ).trim();
+function extrairRetornoWorkersAI(res) {
+  if (res?.response && typeof res.response === 'object' && !Array.isArray(res.response)) {
+    return res.response;
+  }
+  const content = res?.response ?? res?.choices?.[0]?.message?.content;
+  if (typeof content === 'string' && content.trim() !== '') {
+    return content.trim();
+  }
+  const reasoning = res?.choices?.[0]?.message?.reasoning_content ?? res?.reasoning_content;
+  if (typeof reasoning === 'string' && reasoning.trim() !== '') {
+    return reasoning.trim();
+  }
+  return '';
 }
 
 async function chamarWorkersAI(env, sistema, usuario) {
@@ -202,18 +322,25 @@ async function chamarWorkersAI(env, sistema, usuario) {
       { role: 'user', content: usuario },
     ],
     temperature: 0,
-    max_tokens: 1200,
+    max_tokens: 2048,
   };
   let res;
   try {
     res = await env.AI.run(env.MODELO_IA, {
       ...payloadBase,
-      response_format: { type: 'json_object' },
+      response_format: { type: 'json_schema', json_schema: JSON_SCHEMA_AVALIACAO },
     });
   } catch {
-    res = await env.AI.run(env.MODELO_IA, payloadBase);
+    try {
+      res = await env.AI.run(env.MODELO_IA, {
+        ...payloadBase,
+        response_format: { type: 'json_object' },
+      });
+    } catch {
+      res = await env.AI.run(env.MODELO_IA, payloadBase);
+    }
   }
-  return extrairTextoRespostaWorkersAI(res);
+  return extrairRetornoWorkersAI(res);
 }
 
 async function chamarGeminiOpcional(env, sistema, usuario) {
@@ -233,7 +360,7 @@ async function chamarGeminiOpcional(env, sistema, usuario) {
       contents: [{ role: 'user', parts: [{ text: usuario }] }],
       generationConfig: {
         temperature: 0,
-        maxOutputTokens: 1200,
+        maxOutputTokens: 2048,
         responseMimeType: 'application/json',
       },
     }),
@@ -272,6 +399,20 @@ function coletarFlags(item, avaliacaoValidada, limiteTrocasAba) {
     }
   }
   return [...new Set(motivos)];
+}
+
+function amostraSanitizada(bruto) {
+  const txt = typeof bruto === 'string' ? bruto : JSON.stringify(bruto ?? '');
+  return txt.replace(/\s+/g, ' ').replace(/[^\x20-\x7EÀ-ÿ]/g, '').trim().slice(0, 250);
+}
+
+function tentarParseValidar(bruto) {
+  const parsed = extrairJsonObjeto(bruto);
+  const validado = validarAvaliacaoJson(parsed);
+  if (!validado.ok) {
+    return { ok: false, erro: validado.erro };
+  }
+  return { ok: true, dados: validado.dados };
 }
 
 export async function avaliarTentativaComIA(env, item, opcoes = {}) {
@@ -322,13 +463,45 @@ export async function avaliarTentativaComIA(env, item, opcoes = {}) {
 
   let validado;
   try {
-    const parsed = extrairJsonObjeto(bruto);
-    validado = validarAvaliacaoJson(parsed);
-    if (!validado.ok) {
-      return { status: 'erro_json', erro: validado.erro, modelo: modeloUsado, usouWorkersAI };
-    }
+    validado = tentarParseValidar(bruto);
   } catch (err) {
-    return { status: 'erro_json', erro: err.message, modelo: modeloUsado, usouWorkersAI };
+    validado = { ok: false, erro: err.message };
+  }
+
+  // Retry automático 1x com prompt ultracompacto caso o JSON venha inválido ou ausente
+  if (!validado.ok) {
+    const sistemaCompacto = 'Responda APENAS JSON válido sem markdown e sem aspas duplas internas. Use níveis inteiros 0 a 3 em pt-BR: {"criterios":{"conceitos":{"nivel":0,"trecho":""},"dados":{"nivel":0,"trecho":""},"comparacao":{"nivel":0,"trecho":""},"confronto":{"nivel":0,"trecho":""}},"alerta_manipulacao":false,"alerta_incoerencia":false,"observacao":"","feedback_formativo":""}';
+    try {
+      if (podeUsarWorkersAI) {
+        bruto = await chamarWorkersAI(env, sistemaCompacto, usuario);
+        modeloUsado = env.MODELO_IA;
+        usouWorkersAI = true;
+      } else if (temGemini) {
+        bruto = await chamarGeminiOpcional(env, sistemaCompacto, usuario);
+        modeloUsado = `gemini:${env.GEMINI_MODEL}`;
+        usouWorkersAI = false;
+      }
+      validado = tentarParseValidar(bruto);
+    } catch (errRetry) {
+      validado = { ok: false, erro: errRetry.message };
+    }
+
+    if (!validado.ok && podeUsarWorkersAI && temGemini) {
+      try {
+        bruto = await chamarGeminiOpcional(env, sistemaCompacto, usuario);
+        modeloUsado = `gemini:${env.GEMINI_MODEL}`;
+        usouWorkersAI = false;
+        validado = tentarParseValidar(bruto);
+      } catch (errGem) {
+        validado = { ok: false, erro: errGem.message };
+      }
+    }
+  }
+
+  if (!validado.ok) {
+    const amostra = amostraSanitizada(bruto);
+    const detalhe = amostra ? `${validado.erro} | amostra: ${amostra}` : validado.erro;
+    return { status: 'erro_json', erro: detalhe, modelo: modeloUsado, usouWorkersAI };
   }
 
   const calculo = calcularPontuacao(item.valor_final, validado.dados.criterios);
@@ -369,7 +542,7 @@ async function persistirResultadoIA(db, item, res, dia, neuronsPorCorrecao, maxT
 
   if (res.status === 'erro_json') {
     const esgotou = novasTentativas >= maxTentativas;
-    const resumoErro = String(res.erro ?? 'erro desconhecido').replace(/\s+/g, ' ').trim().slice(0, 160);
+    const resumoErro = String(res.erro ?? 'erro desconhecido').replace(/\s+/g, ' ').trim().slice(0, 320);
     const motivo = esgotou ? `falha_validacao_ia: ${resumoErro}` : `retry_ia_${novasTentativas}: ${resumoErro}`;
     const cmds = [
       db.prepare(

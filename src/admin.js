@@ -524,13 +524,15 @@ export async function validarTentativaDocente(request, db, tentativaId) {
 }
 
 export async function validarTodasContestacoes(db) {
+  // Usa exatamente o mesmo filtro de GET /api/admin/excecoes?filtro=pendentes
   const { results } = await db.prepare(
-    `SELECT av.tentativa_id, av.nota, av.niveis_sugeridos, av.niveis_validados, av.publicado_em,
+    `SELECT t.id AS tentativa_id, av.nota, av.niveis_sugeridos, av.niveis_validados, av.publicado_em,
             af.valor AS valor_final
-     FROM avaliacoes av
-     JOIN tentativas t ON t.id = av.tentativa_id
+     FROM tentativas t
+     LEFT JOIN avaliacoes av ON av.tentativa_id = t.id
      LEFT JOIN alternativas af ON af.questao_id = t.questao_id AND af.letra = t.escolha_final
-     WHERE av.contestacao IS NOT NULL AND av.validado_em IS NULL`
+     WHERE t.situacao != 'confronto'
+       AND (av.flag_revisao = 1 OR t.situacao = 'sugerida' OR (av.contestacao IS NOT NULL AND av.validado_em IS NULL))`
   ).all();
 
   const agora = new Date().toISOString();
@@ -550,7 +552,7 @@ export async function validarTodasContestacoes(db) {
       pontos_escolha: calculo.pontos_escolha,
       pontos_justificativa: calculo.pontos_justificativa,
       criterios: calculo.criterios,
-      observacao: base.observacao || 'Contestação validada em lote pelo docente.',
+      observacao: base.observacao || 'Validado em lote pelo docente.',
     });
     cmds.push(
       db.prepare(
@@ -565,7 +567,13 @@ export async function validarTodasContestacoes(db) {
   }
 
   if (cmds.length) await db.batch(cmds);
-  return resposta(200, { total_abertas: results.length, validadas, pendentes });
+  return resposta(200, {
+    total_abertas: results.length,
+    validadas,
+    atualizadas: validadas,
+    pendentes,
+    pendentes_sem_nota: pendentes,
+  });
 }
 
 async function montarDadosNotasModulo(db, moduloId, turmaFiltro) {

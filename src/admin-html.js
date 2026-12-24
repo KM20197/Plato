@@ -164,16 +164,22 @@ export const ADMIN_HTML = `<!doctype html>
           </div>
           <div class="row-left">
             <button id="btnValidarTodas" class="teal" type="button">Validar todas as contestações</button>
+            <button id="btnReprocessarTodas" class="sec" type="button" disabled>Reprocessar pendentes com IA (0)</button>
+            <button id="btnPararLoteIA" class="danger hide" type="button">Parar</button>
             <button id="btnRecarregarRev" class="sec" type="button">Recarregar fila</button>
           </div>
         </div>
         <div id="revBatchMsg"></div>
+        <div id="revLoteWrap" class="hide" style="margin-top:8px">
+          <div class="muted" id="revLoteTexto"></div>
+          <div class="bar-bg"><div id="revLoteBar" class="bar-fill" style="width:0%"></div></div>
+        </div>
       </div>
       <div class="card">
         <p class="muted" style="margin:0 0 8px">Clique no <strong>código do estudante</strong> para abrir suas exceções, contestações e o formulário de validação.</p>
         <div class="scroll-x">
           <table id="tblRevEstudantes">
-            <thead><tr><th>Código do Estudante</th><th>Nome / E-mail</th><th>Turma</th><th>Exceções</th><th>Contestações</th><th>Status</th></tr></thead>
+            <thead><tr><th>Código do Estudante</th><th>Nome / E-mail</th><th>Turma</th><th>Exceções</th><th>Contestações</th><th>Status</th><th>Ação IA</th></tr></thead>
             <tbody></tbody>
           </table>
         </div>
@@ -602,15 +608,83 @@ $('#revFiltro').onchange = carregarRevisao;
 $('#revMod').onchange = carregarRevisao;
 $('#revTurma').onchange = carregarRevisao;
 
+let revItensCache = [];
+let revCodigoSelecionado = '';
+let revPararLote = false;
+
+function elegivelReprocessarIA(it) {
+  return it.situacao === 'pendente'
+    || it.nota === null
+    || it.nota === undefined
+    || String(it.motivo_flag || '').includes('falha_validacao_ia')
+    || String(it.motivo_flag || '').includes('retry_ia_');
+}
+
+async function executarLoteReprocessamentoIA(itensAlvo, rotuloOrigem) {
+  if (!itensAlvo.length) return;
+  revPararLote = false;
+  const btnTodas = $('#btnReprocessarTodas');
+  const btnVal = $('#btnValidarTodas');
+  const btnParar = $('#btnPararLoteIA');
+  const wrap = $('#revLoteWrap');
+  const txt = $('#revLoteTexto');
+  const bar = $('#revLoteBar');
+
+  btnTodas.disabled = true;
+  btnVal.disabled = true;
+  btnParar.classList.remove('hide');
+  wrap.classList.remove('hide');
+  setMsg($('#revBatchMsg'), '', '');
+
+  let resolvidas = 0;
+  let falhas = 0;
+  const total = itensAlvo.length;
+
+  for (let i = 0; i < total; i++) {
+    if (revPararLote) {
+      txt.textContent = 'Interrompido após ' + i + ' de ' + total + ' · ' + resolvidas + ' resolvida(s) · ' + falhas + ' falha(s).';
+      break;
+    }
+    const it = itensAlvo[i];
+    txt.textContent = 'Processando ' + (i + 1) + ' de ' + total + ' (' + (rotuloOrigem || (it.codigo_exibicao || it.codigo_ref)) + ' · Q' + it.ordem + ') · ' + resolvidas + ' resolvida(s) · ' + falhas + ' falha(s)';
+    bar.style.width = Math.round(((i + 1) / total) * 100) + '%';
+    try {
+      const r = await api('/api/admin/excecoes/' + encodeURIComponent(it.tentativa_id) + '/reprocessar', { method: 'POST', body: '{}' });
+      if (r.status === 'ok') resolvidas++;
+      else falhas++;
+    } catch {
+      falhas++;
+    }
+  }
+
+  btnParar.classList.add('hide');
+  btnVal.disabled = false;
+  setMsg($('#revBatchMsg'), falhas > 0 ? 'warn' : 'ok',
+    'Reprocessamento concluído: ' + resolvidas + ' resolvida(s) · ' + falhas + ' falha(s) de ' + total + ' tentativa(s).');
+  await carregarRevisao();
+  await carregarResumo();
+}
+
+$('#btnPararLoteIA').onclick = () => { revPararLote = true; };
+
+$('#btnReprocessarTodas').onclick = () => {
+  const elegiveis = revItensCache.filter(elegivelReprocessarIA);
+  if (!elegiveis.length) return;
+  if (!confirm('Reprocessar ' + elegiveis.length + ' tentativa(s) pendente(s)/com falha individualmente via IA?')) return;
+  executarLoteReprocessamentoIA(elegiveis, 'Lote geral');
+};
+
 $('#btnValidarTodas').onclick = async () => {
-  if (!confirm('Confirmar validação em lote de todas as contestações abertas que já possuem nota válida?')) return;
+  if (!confirm('Confirmar validação em lote de todas as contestações e exceções pendentes que já possuem nota válida?')) return;
   const btn = $('#btnValidarTodas');
   btn.disabled = true;
   setMsg($('#revBatchMsg'), '', '');
   try {
     const r = await api('/api/admin/excecoes/validar-todas', { method: 'POST', body: '{}' });
-    setMsg($('#revBatchMsg'), r.pendentes > 0 ? 'warn' : 'ok',
-      'Validação em lote concluída: ' + r.validadas + ' validada(s), ' + r.pendentes + ' pendente(s) (sem nota válida / falha IA) de ' + r.total_abertas + ' contestação(ões) aberta(s).');
+    const qtdVal = r.atualizadas ?? r.validadas ?? 0;
+    const qtdPend = r.pendentes_sem_nota ?? r.pendentes ?? 0;
+    setMsg($('#revBatchMsg'), qtdPend > 0 ? 'warn' : 'ok',
+      'Validação em lote concluída: ' + qtdVal + ' validada(s), ' + qtdPend + ' pendente(s) sem nota válida (use Reprocessar com IA) de ' + r.total_abertas + ' item(ns).');
     await carregarRevisao();
     await carregarResumo();
   } catch (err) {
@@ -619,9 +693,6 @@ $('#btnValidarTodas').onclick = async () => {
     btn.disabled = false;
   }
 };
-
-let revItensCache = [];
-let revCodigoSelecionado = '';
 
 function renderDetalhesEstudante(codigoKey) {
   const box = $('#revLista');
@@ -777,15 +848,20 @@ function renderDetalhesEstudante(codigoKey) {
 
 async function carregarRevisao() {
   const tbody = $('#tblRevEstudantes tbody');
-  tbody.innerHTML = '<tr><td colspan="6" class="muted">Carregando estudantes…</td></tr>';
+  const btnTodas = $('#btnReprocessarTodas');
+  tbody.innerHTML = '<tr><td colspan="7" class="muted">Carregando estudantes…</td></tr>';
   const q = new URLSearchParams({ filtro: $('#revFiltro').value });
   if ($('#revMod').value) q.set('modulo_id', $('#revMod').value);
   if ($('#revTurma').value) q.set('turma', $('#revTurma').value);
   try {
     const d = await api('/api/admin/excecoes?' + q.toString());
     revItensCache = d.itens || [];
+    const totalElegiveis = revItensCache.filter(elegivelReprocessarIA).length;
+    btnTodas.textContent = 'Reprocessar pendentes com IA (' + totalElegiveis + ')';
+    btnTodas.disabled = totalElegiveis === 0;
+
     if (!revItensCache.length) {
-      tbody.innerHTML = '<tr><td colspan="6" class="muted">Nenhuma tentativa encontrada neste filtro.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="7" class="muted">Nenhuma tentativa encontrada neste filtro.</td></tr>';
       revCodigoSelecionado = '';
       renderDetalhesEstudante('');
       return;
@@ -803,12 +879,14 @@ async function carregarRevisao() {
           excecoes: 0,
           contestacoes: 0,
           pendentes: 0,
+          elegiveisIA: [],
         });
       }
       const g = grupos.get(cod);
       if (it.flag_revisao || it.situacao === 'sugerida') g.excecoes++;
       if (it.contestacao && !it.validado_em) g.contestacoes++;
       if (!it.validado_em && (it.flag_revisao || it.situacao === 'sugerida' || it.contestacao)) g.pendentes++;
+      if (elegivelReprocessarIA(it)) g.elegiveisIA.push(it);
     }
 
     tbody.innerHTML = [...grupos.values()].map((g) => {
@@ -816,6 +894,9 @@ async function carregarRevisao() {
       const statusBadge = g.contestacoes > 0
         ? '<span class="badge err">Contestação aberta</span>'
         : (g.pendentes > 0 ? '<span class="badge warn">Pendente</span>' : '<span class="badge ok">Validada</span>');
+      const acaoIA = g.elegiveisIA.length
+        ? '<button type="button" class="sec" data-rep-cod="' + esc(g.codigo) + '" style="padding:4px 9px;font-size:.82rem">Reprocessar IA (' + g.elegiveisIA.length + ')</button>'
+        : '<span class="muted">—</span>';
       return \`<tr>
         <td><button type="button" class="sec" data-sel-cod="\${esc(g.codigo)}" style="padding:5px 10px;font-size:.84rem"><span class="mono">\${esc(g.codigo)}</span></button></td>
         <td>\${esc(ident)}</td>
@@ -823,6 +904,7 @@ async function carregarRevisao() {
         <td>\${g.excecoes}</td>
         <td>\${g.contestacoes}</td>
         <td>\${statusBadge}</td>
+        <td>\${acaoIA}</td>
       </tr>\`;
     }).join('');
 
@@ -833,6 +915,16 @@ async function carregarRevisao() {
       };
     });
 
+    tbody.querySelectorAll('[data-rep-cod]').forEach((b) => {
+      b.onclick = () => {
+        const cod = b.dataset.repCod;
+        const g = grupos.get(cod);
+        if (!g || !g.elegiveisIA.length) return;
+        if (!confirm('Reprocessar ' + g.elegiveisIA.length + ' tentativa(s) de ' + cod + ' individualmente via IA?')) return;
+        executarLoteReprocessamentoIA(g.elegiveisIA, cod);
+      };
+    });
+
     if (revCodigoSelecionado && grupos.has(revCodigoSelecionado)) {
       renderDetalhesEstudante(revCodigoSelecionado);
     } else {
@@ -840,7 +932,7 @@ async function carregarRevisao() {
       renderDetalhesEstudante('');
     }
   } catch (err) {
-    tbody.innerHTML = '<tr><td colspan="6" class="msg-err">' + esc(err.message) + '</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" class="msg-err">' + esc(err.message) + '</td></tr>';
   }
 }
 

@@ -176,5 +176,52 @@ await caso('remove <thought>, aceita níveis string e trunca trecho longo', () =
   assert.equal(val.dados.criterios.conceitos.trecho.length, 400);
 });
 
+// 11. Regressão: JSON com aspas duplas internas em português
+await caso('repara JSON com aspas duplas internas em português', () => {
+  const quebrado = '{"criterios":{"conceitos":{"nivel":3,"trecho":"o aluno citou o "VPL" corretamente"},"dados":{"nivel":2,"trecho":""},"comparacao":{"nivel":1,"trecho":""},"confronto":{"nivel":2,"trecho":""}},"alerta_manipulacao":false,"alerta_incoerencia":false,"observacao":"Boa análise de "liquidez" no caso.","feedback_formativo":"Ótimo uso de "VPL" e payback."}';
+  const obj = extrairJsonObjeto(quebrado);
+  const val = validarAvaliacaoJson(obj);
+  assert.equal(val.ok, true);
+  assert.equal(val.dados.criterios.conceitos.nivel, 3);
+});
+
+// 12. Regressão: JSON com quebras de linha literais e vírgula final
+await caso('repara JSON com quebras de linha literais e vírgula final', () => {
+  const quebrado = '{"criterios":{"conceitos":{"nivel":3,"trecho":"linha 1\nlinha 2"},"dados":{"nivel":2,"trecho":""},"comparacao":{"nivel":1,"trecho":""},"confronto":{"nivel":2,"trecho":""},},"alerta_manipulacao":false,"alerta_incoerencia":false,"observacao":"ok\nboa","feedback_formativo":"bom\ntrabalho",}';
+  const obj = extrairJsonObjeto(quebrado);
+  const val = validarAvaliacaoJson(obj);
+  assert.equal(val.ok, true);
+  assert.equal(val.dados.criterios.conceitos.nivel, 3);
+});
+
+// 13. Regressão: res.response já como objeto JS
+await caso('aceita res.response já como objeto JS sem falhar', async () => {
+  const env = {
+    MODELO_IA: 'modelo-teste',
+    AI: { run: async () => ({ response: JSON.parse(jsonValido()) }) },
+  };
+  const r = await avaliarTentativaComIA(env, itemBase, { usoAtual: 0 });
+  assert.equal(r.status, 'ok');
+  assert.equal(r.nota, 63.3);
+});
+
+// 14. Regressão: resposta sem JSON aciona retry automático com sucesso
+await caso('resposta sem JSON aciona retry automático e recupera', async () => {
+  let chamadas = 0;
+  const env = {
+    MODELO_IA: 'modelo-teste',
+    AI: {
+      run: async () => {
+        chamadas++;
+        if (chamadas === 1) return { response: 'Analisando a resposta do estudante...' };
+        return { response: jsonValido() };
+      },
+    },
+  };
+  const r = await avaliarTentativaComIA(env, itemBase, { usoAtual: 0 });
+  assert.equal(r.status, 'ok');
+  assert.ok(chamadas >= 2);
+});
+
 console.log('falhas (teste-avaliador):', falhas);
 if (falhas > 0) process.exit(1);
