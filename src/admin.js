@@ -1,0 +1,845 @@
+import { CRITERIOS_RUBRICA, calcularPontuacao } from './avaliador.js';
+
+const resposta = (status, corpo) => Response.json(corpo, { status });
+
+export const MAX_ALUNOS_TURMA_PADRAO = 55;
+export const MAX_ALUNOS_SEMESTRE_PADRAO = 110;
+
+export async function sha256Hex(texto) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(texto));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function obterLimitesTurma(env) {
+  return {
+    maxTurma: Math.max(1, Number(env?.MAX_ALUNOS_TURMA || MAX_ALUNOS_TURMA_PADRAO)),
+    maxSemestre: Math.max(1, Number(env?.MAX_ALUNOS_SEMESTRE || MAX_ALUNOS_SEMESTRE_PADRAO)),
+  };
+}
+
+// Proteção contra CSV Formula Injection (Google Sheets / Excel) + RFC-4180
+export function csvCell(valor, sep = ',') {
+  if (valor === null || valor === undefined) return '';
+  let s = String(valor);
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = "'" + s;
+  }
+  if (s.includes('"') || s.includes('\n') || s.includes('\r') || s.includes(sep)) {
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+  return s;
+}
+
+export function gerarCsv(cabecalho, linhas, sep = ',') {
+  const bom = '\uFEFF';
+  const body = [cabecalho.map((c) => csvCell(c, sep)).join(sep)];
+  for (const l of linhas) {
+    body.push(l.map((v) => csvCell(v, sep)).join(sep));
+  }
+  return bom + body.join('\r\n');
+}
+
+function parseJsonSeguro(txt) {
+  if (!txt) return null;
+  try { return JSON.parse(txt); } catch { return null; }
+}
+
+function extrairMapaNiveis(jsonTxt) {
+  const parsed = parseJsonSeguro(jsonTxt);
+  if (!parsed || typeof parsed !== 'object') return null;
+  const crits = parsed.criterios || parsed;
+  if (!crits || typeof crits !== 'object') return null;
+  const out = {};
+  for (const c of CRITERIOS_RUBRICA) {
+    const raw = crits[c.chave];
+    if (raw === undefined || raw === null) return null;
+    const nivel = typeof raw === 'number' ? raw : Number(raw.nivel);
+    if (!Number.isInteger(nivel) || nivel < 0 || nivel > 3) return null;
+    out[c.chave] = {
+      nivel,
+      trecho: typeof raw === 'object' && raw?.trecho ? String(raw.trecho) : '',
+    };
+  }
+  return { criterios: out, observacao: parsed.observacao ? String(parsed.observacao) : '' };
+}
+
+function arredondar1(n) {
+  return Math.round(n * 10) / 10;
+}
+
+export async function cadastrarCodigos(request, env) {
+  let body;
+  try { body = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
+
+  const turma = String(body?.turma ?? '').trim();
+  const lista = Array.isArray(body?.codigos) ? body.codigos : [];
+  const forcar = Boolean(body?.forcar);
+  if (!turma || turma.length > 60) {
+    return resposta(400, { erro: 'Informe um nome de turma válido (até 60 caracteres).' });
+  }
+  if (!lista.length || lista.length > 150) {
+    return resposta(400, { erro: 'Informe entre 1 e 150 códigos por envio.' });
+  }
+
+  const hashesUnicos = new Set();
+  for (const item of lista) {
+    const bruto = String(item ?? '').trim().toUpperCase();
+    if (!bruto) continue;
+    const hash = /^[A-F0-9]{64}$/.test(bruto) ? bruto.toLowerCase() : await sha256Hex(bruto);
+    hashesUnicos.add(hash);
+  }
+  if (!hashesUnicos.size) {
+    return resposta(400, { erro: 'Nenhum código válido encontrado.' });
+  }
+
+  const { maxTurma, maxSemestre } = obterLimitesTurma(env);
+  const db = env.DB;
+
+  const { n: totalTurmaAtual } = await db.prepare('SELECT COUNT(*) AS n FROM codigos WHERE turma = ?').bind(turma).first();
+  const { n: totalSemestreAtual } = await db.prepare('SELECT COUNT(*) AS n FROM codigos').first();
+  const { results: existentesRows } = await db.prepare('SELECT hash FROM codigos').all();
+  const existentesSet = new Set(existentesRows.map((r) => r.hash));
+
+  let novos = 0;
+  for (const h of hashesUnicos) {
+    if (!existentesSet.has(h)) novos++;
+  }
+
+  if (!forcar && (Number(totalTurmaAtual) + novos > maxTurma)) {
+    return resposta(400, {
+      erro: `Limite da turma excedido: "${turma}" já possui ${totalTurmaAtual} códigos e adicionar ${novos} ultrapassaria o máximo de ${maxTurma} alunos por turma.`,
+      limite_turma: maxTurma,
+      atual_turma: Number(totalTurmaAtual),
+      novos,
+    });
+  }
+  if (!forcar && (Number(totalSemestreAtual) + novos > maxSemestre)) {
+    return resposta(400, {
+      erro: `Limite semestral excedido: há ${totalSemestreAtual} códigos no banco e adicionar ${novos} ultrapassaria o teto de ${maxSemestre} alunos no semestre. Apague dados antigos ou autorize exceção.`,
+      limite_semestre: maxSemestre,
+      atual_semestre: Number(totalSemestreAtual),
+      novos,
+    });
+  }
+
+  const cmds = [];
+  for (const h of hashesUnicos) {
+    cmds.push(db.prepare('INSERT OR IGNORE INTO codigos (hash, turma) VALUES (?, ?)').bind(h, turma));
+  }
+  await db.batch(cmds);
+
+  const novoTotalTurma = Number(totalTurmaAtual) + novos;
+  const novoTotalSemestre = Number(totalSemestreAtual) + novos;
+  const aviso = novoTotalSemestre >= Math.floor(maxSemestre * 0.9)
+    ? `Atenção: ${novoTotalSemestre} de ${maxSemestre} códigos ocupados neste semestre.`
+    : null;
+
+  return resposta(201, {
+    turma,
+    recebidos: hashesUnicos.size,
+    novos,
+    ja_existiam: hashesUnicos.size - novos,
+    total_turma: novoTotalTurma,
+    total_semestre: novoTotalSemestre,
+    limite_turma: maxTurma,
+    limite_semestre: maxSemestre,
+    aviso,
+  });
+}
+
+export async function obterResumoPainel(env, url) {
+  const db = env.DB;
+  const moduloFiltro = (url.searchParams.get('modulo_id') || '').trim();
+  const turmaFiltro = (url.searchParams.get('turma') || '').trim();
+  const { maxTurma, maxSemestre } = obterLimitesTurma(env);
+
+  const { results: modulos } = await db.prepare(
+    `SELECT m.id, m.versao, m.titulo, m.abre_em, m.fecha_em, m.duracao_min, m.publicado_em,
+            (SELECT COUNT(*) FROM questoes q WHERE q.modulo_id = m.id AND q.versao = m.versao) AS total_questoes,
+            (SELECT COUNT(*) FROM sessoes_modulo s WHERE s.modulo_id = m.id AND s.versao = m.versao) AS sessoes_iniciadas,
+            (SELECT COUNT(*) FROM sessoes_modulo s WHERE s.modulo_id = m.id AND s.versao = m.versao AND s.concluido_em IS NOT NULL) AS sessoes_concluidas,
+            (SELECT ROUND(AVG(av.nota), 1)
+             FROM avaliacoes av
+             JOIN tentativas t ON t.id = av.tentativa_id
+             JOIN questoes q ON q.id = t.questao_id
+             WHERE q.modulo_id = m.id AND q.versao = m.versao AND av.nota IS NOT NULL) AS media_nota
+     FROM modulos m
+     WHERE m.ativo = 1
+     ORDER BY m.publicado_em DESC`
+  ).all();
+
+  const { results: turmas } = await db.prepare(
+    `SELECT c.turma,
+            COUNT(DISTINCT c.hash) AS total_codigos,
+            COUNT(DISTINCT s.codigo_hash || ':' || s.modulo_id || ':' || s.versao) AS sessoes_iniciadas,
+            COUNT(DISTINCT CASE WHEN s.concluido_em IS NOT NULL THEN s.codigo_hash || ':' || s.modulo_id || ':' || s.versao END) AS sessoes_concluidas,
+            (SELECT COUNT(*) FROM tentativas t2 JOIN codigos c2 ON c2.hash = t2.codigo_hash WHERE c2.turma = c.turma) AS total_tentativas
+     FROM codigos c
+     LEFT JOIN sessoes_modulo s ON s.codigo_hash = c.hash
+     GROUP BY c.turma
+     ORDER BY c.turma ASC`
+  ).all();
+
+  const { n: totalCodigosSemestre } = await db.prepare('SELECT COUNT(*) AS n FROM codigos').first();
+
+  const { results: porSit } = await db.prepare('SELECT situacao, COUNT(*) AS total FROM tentativas GROUP BY situacao').all();
+  const mapaSit = {};
+  for (const r of porSit) mapaSit[r.situacao] = Number(r.total);
+
+  const excecoesRow = await db.prepare(
+    `SELECT COUNT(*) AS total FROM avaliacoes av
+     JOIN tentativas t ON t.id = av.tentativa_id
+     WHERE av.flag_revisao = 1 OR t.situacao = 'sugerida'`
+  ).first();
+  const contestacoesRow = await db.prepare(
+    'SELECT COUNT(*) AS total FROM avaliacoes WHERE contestacao IS NOT NULL AND validado_em IS NULL'
+  ).first();
+
+  const dia = new Date().toISOString().slice(0, 10);
+  const uso = await db.prepare('SELECT chamadas, neurons_estimados FROM uso_diario_ia WHERE dia = ?').bind(dia).first();
+
+  const where = ["t.situacao != 'confronto'", 't.escolha_final IS NOT NULL'];
+  const binds = [];
+  if (moduloFiltro) { where.push('q.modulo_id = ?'); binds.push(moduloFiltro); }
+  if (turmaFiltro) { where.push('c.turma = ?'); binds.push(turmaFiltro); }
+
+  const { results: tentStats } = await db.prepare(
+    `SELECT t.questao_id, q.modulo_id, q.ordem, q.enunciado, t.origem_confronto,
+            ai.valor AS valor_inicial, af.valor AS valor_final, av.nota
+     FROM tentativas t
+     JOIN questoes q ON q.id = t.questao_id
+     JOIN modulos m ON m.id = q.modulo_id AND m.versao = q.versao AND m.ativo = 1
+     JOIN codigos c ON c.hash = t.codigo_hash
+     JOIN alternativas ai ON ai.questao_id = t.questao_id AND ai.letra = t.escolha_inicial
+     JOIN alternativas af ON af.questao_id = t.questao_id AND af.letra = t.escolha_final
+     LEFT JOIN avaliacoes av ON av.tentativa_id = t.id
+     WHERE ${where.join(' AND ')}
+     ORDER BY q.modulo_id ASC, q.ordem ASC`
+  ).bind(...binds).all();
+
+  const indicadores = {
+    total_tentativas: tentStats.length,
+    acerto_direto: 0,
+    aprendizagem_mediada: 0,
+    recuo_sob_pressao: 0,
+    mantida_nao_otima: 0,
+    queda_parcial: 0,
+    media_nota: null,
+    avaliadas: 0,
+    origem_confronto: { ia: 0, reserva: 0 },
+    distribuicao_notas: { b0_39: 0, b40_59: 0, b60_79: 0, b80_100: 0 },
+    por_questao: [],
+  };
+
+  let somaNotas = 0;
+  const mapaQ = new Map();
+
+  for (const r of tentStats) {
+    const vi = Number(r.valor_inicial);
+    const vf = Number(r.valor_final);
+    if (r.origem_confronto === 'ia') indicadores.origem_confronto.ia++;
+    else if (r.origem_confronto === 'reserva') indicadores.origem_confronto.reserva++;
+
+    if (!mapaQ.has(r.questao_id)) {
+      mapaQ.set(r.questao_id, {
+        questao_id: r.questao_id,
+        modulo_id: r.modulo_id,
+        ordem: r.ordem,
+        resumo: String(r.enunciado).slice(0, 90) + (String(r.enunciado).length > 90 ? '…' : ''),
+        total: 0,
+        acerto_direto: 0,
+        aprendizagem_mediada: 0,
+        recuo_sob_pressao: 0,
+        soma_nota: 0,
+        avaliadas: 0,
+      });
+    }
+    const qObj = mapaQ.get(r.questao_id);
+    qObj.total++;
+
+    if (vi === 100 && vf === 100) {
+      indicadores.acerto_direto++;
+      qObj.acerto_direto++;
+    } else if (vi < 100 && vf > vi) {
+      indicadores.aprendizagem_mediada++;
+      qObj.aprendizagem_mediada++;
+    } else if (vi === 100 && vf < 100) {
+      indicadores.recuo_sob_pressao++;
+      qObj.recuo_sob_pressao++;
+    } else if (vi > vf) {
+      indicadores.queda_parcial++;
+    } else {
+      indicadores.mantida_nao_otima++;
+    }
+
+    if (r.nota !== null && r.nota !== undefined) {
+      const n = Number(r.nota);
+      somaNotas += n;
+      indicadores.avaliadas++;
+      qObj.soma_nota += n;
+      qObj.avaliadas++;
+      if (n < 40) indicadores.distribuicao_notas.b0_39++;
+      else if (n < 60) indicadores.distribuicao_notas.b40_59++;
+      else if (n < 80) indicadores.distribuicao_notas.b60_79++;
+      else indicadores.distribuicao_notas.b80_100++;
+    }
+  }
+
+  if (indicadores.avaliadas > 0) {
+    indicadores.media_nota = arredondar1(somaNotas / indicadores.avaliadas);
+  }
+  indicadores.por_questao = [...mapaQ.values()].map((q) => ({
+    questao_id: q.questao_id,
+    modulo_id: q.modulo_id,
+    ordem: q.ordem,
+    resumo: q.resumo,
+    total: q.total,
+    acerto_direto: q.acerto_direto,
+    aprendizagem_mediada: q.aprendizagem_mediada,
+    recuo_sob_pressao: q.recuo_sob_pressao,
+    media_nota: q.avaliadas ? arredondar1(q.soma_nota / q.avaliadas) : null,
+  }));
+
+  return resposta(200, {
+    limites: {
+      max_alunos_turma: maxTurma,
+      max_alunos_semestre: maxSemestre,
+      total_codigos_semestre: Number(totalCodigosSemestre),
+    },
+    modulos,
+    turmas,
+    fila: {
+      situacoes: mapaSit,
+      excecoes_pendentes: Number(excecoesRow?.total ?? 0),
+      contestacoes_abertas: Number(contestacoesRow?.total ?? 0),
+      modelo_ia: env.MODELO_IA || 'não configurado',
+      uso_ia_hoje: {
+        dia,
+        chamadas: Number(uso?.chamadas ?? 0),
+        neurons_estimados: Number(uso?.neurons_estimados ?? 0),
+        limite_confronto: Number(env.LIMITE_CONFRONTO_NEURONS || 6500),
+        limite_total: Number(env.LIMITE_TOTAL_NEURONS || 9500),
+      },
+    },
+    filtros: { modulo_id: moduloFiltro || null, turma: turmaFiltro || null },
+    indicadores,
+  });
+}
+
+export async function listarExcecoes(db, url) {
+  const filtro = (url.searchParams.get('filtro') || 'pendentes').trim();
+  const moduloFiltro = (url.searchParams.get('modulo_id') || '').trim();
+  const turmaFiltro = (url.searchParams.get('turma') || '').trim();
+  const limite = Math.min(100, Math.max(1, Number(url.searchParams.get('limite') || 50)));
+
+  const where = ["t.situacao != 'confronto'"];
+  const binds = [];
+
+  if (filtro === 'pendentes') {
+    where.push("(av.flag_revisao = 1 OR t.situacao = 'sugerida' OR (av.contestacao IS NOT NULL AND av.validado_em IS NULL))");
+  } else if (filtro === 'contestacoes') {
+    where.push('av.contestacao IS NOT NULL');
+  } else if (filtro === 'validadas') {
+    where.push("t.situacao = 'validada'");
+  }
+  if (moduloFiltro) { where.push('q.modulo_id = ?'); binds.push(moduloFiltro); }
+  if (turmaFiltro) { where.push('c.turma = ?'); binds.push(turmaFiltro); }
+  binds.push(limite);
+
+  const { results } = await db.prepare(
+    `SELECT t.id AS tentativa_id, t.codigo_hash, c.turma, q.modulo_id, m.titulo AS modulo_titulo,
+            q.ordem, q.enunciado, q.conceitos_chave, q.justificativa_esperada,
+            t.escolha_inicial, ai.valor AS valor_inicial, ai.texto AS texto_inicial,
+            t.escolha_final, af.valor AS valor_final, af.texto AS texto_final,
+            t.justificativa, t.confronto, t.origem_confronto, t.replica,
+            t.tempo_resposta_seg, t.colou_texto, t.trocas_aba, t.situacao, t.criado_em,
+            av.modelo, av.niveis_sugeridos, av.niveis_validados, av.nota,
+            av.flag_revisao, av.motivo_flag, av.publicado_em, av.validado_em,
+            av.contestacao, av.contestado_em
+     FROM tentativas t
+     JOIN questoes q ON q.id = t.questao_id
+     JOIN modulos m ON m.id = q.modulo_id AND m.versao = q.versao
+     JOIN codigos c ON c.hash = t.codigo_hash
+     JOIN alternativas ai ON ai.questao_id = t.questao_id AND ai.letra = t.escolha_inicial
+     LEFT JOIN alternativas af ON af.questao_id = t.questao_id AND af.letra = t.escolha_final
+     LEFT JOIN avaliacoes av ON av.tentativa_id = t.id
+     WHERE ${where.join(' AND ')}
+     ORDER BY
+       CASE WHEN av.contestacao IS NOT NULL AND av.validado_em IS NULL THEN 0
+            WHEN av.flag_revisao = 1 OR t.situacao = 'sugerida' THEN 1
+            ELSE 2 END ASC,
+       t.criado_em ASC
+     LIMIT ?`
+  ).bind(...binds).all();
+
+  const itens = results.map((r) => ({
+    tentativa_id: r.tentativa_id,
+    turma: r.turma,
+    codigo_ref: String(r.codigo_hash).slice(0, 10),
+    modulo_id: r.modulo_id,
+    modulo_titulo: r.modulo_titulo,
+    ordem: r.ordem,
+    enunciado: r.enunciado,
+    conceitos_chave: r.conceitos_chave,
+    justificativa_esperada: r.justificativa_esperada,
+    escolha_inicial: r.escolha_inicial,
+    valor_inicial: r.valor_inicial,
+    texto_inicial: r.texto_inicial,
+    escolha_final: r.escolha_final,
+    valor_final: r.valor_final,
+    texto_final: r.texto_final,
+    justificativa: r.justificativa,
+    confronto: r.confronto,
+    origem_confronto: r.origem_confronto,
+    replica: r.replica,
+    tempo_resposta_seg: r.tempo_resposta_seg,
+    colou_texto: Boolean(r.colou_texto),
+    trocas_aba: Number(r.trocas_aba || 0),
+    situacao: r.situacao,
+    criado_em: r.criado_em,
+    modelo: r.modelo,
+    niveis_sugeridos: extrairMapaNiveis(r.niveis_sugeridos),
+    niveis_validados: extrairMapaNiveis(r.niveis_validados),
+    nota: r.nota,
+    flag_revisao: Boolean(r.flag_revisao),
+    motivo_flag: r.motivo_flag,
+    publicado_em: r.publicado_em,
+    validado_em: r.validado_em,
+    contestacao: r.contestacao,
+    contestado_em: r.contestado_em,
+  }));
+
+  return resposta(200, { filtro, total: itens.length, itens });
+}
+
+export async function validarTentativaDocente(request, db, tentativaId) {
+  let body;
+  try { body = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
+
+  const reg = await db.prepare(
+    `SELECT t.id, t.escolha_final, af.valor AS valor_final, av.niveis_sugeridos, av.publicado_em, av.modelo
+     FROM tentativas t
+     LEFT JOIN alternativas af ON af.questao_id = t.questao_id AND af.letra = t.escolha_final
+     LEFT JOIN avaliacoes av ON av.tentativa_id = t.id
+     WHERE t.id = ?`
+  ).bind(tentativaId).first();
+
+  if (!reg) return resposta(404, { erro: 'Tentativa não encontrada.' });
+  if (!reg.escolha_final || reg.valor_final === null || reg.valor_final === undefined) {
+    return resposta(409, { erro: 'Tentativa ainda não possui escolha final concluída.' });
+  }
+
+  const sugerido = extrairMapaNiveis(reg.niveis_sugeridos);
+  let criteriosEntrada = null;
+
+  if (body?.aprovar_sugestao) {
+    if (!sugerido) {
+      return resposta(400, { erro: 'Esta tentativa não possui sugestão válida da IA para aprovar. Informe os níveis manualmente.' });
+    }
+    criteriosEntrada = sugerido.criterios;
+  } else {
+    const raw = body?.niveis;
+    if (!raw || typeof raw !== 'object') {
+      return resposta(400, { erro: 'Informe os níveis (0 a 3) dos 4 critérios da rubrica.' });
+    }
+    criteriosEntrada = {};
+    for (const c of CRITERIOS_RUBRICA) {
+      const nivel = Number(raw[c.chave]);
+      if (!Number.isInteger(nivel) || nivel < 0 || nivel > 3) {
+        return resposta(400, { erro: `Nível inválido em "${c.chave}": use inteiro de 0 a 3.` });
+      }
+      criteriosEntrada[c.chave] = {
+        nivel,
+        trecho: sugerido?.criterios?.[c.chave]?.trecho || '',
+      };
+    }
+  }
+
+  const calculo = calcularPontuacao(reg.valor_final, criteriosEntrada);
+  const obs = String(body?.observacao ?? '').trim().slice(0, 400);
+  const niveisValidadosJson = JSON.stringify({
+    valor_final: calculo.valor_final,
+    pontos_escolha: calculo.pontos_escolha,
+    pontos_justificativa: calculo.pontos_justificativa,
+    criterios: calculo.criterios,
+    observacao: obs,
+  });
+  const agora = new Date().toISOString();
+  const publicadoEm = reg.publicado_em || agora;
+
+  await db.batch([
+    db.prepare(
+      `INSERT INTO avaliacoes (tentativa_id, modelo, niveis_validados, nota, flag_revisao, publicado_em, validado_em)
+       VALUES (?, ?, ?, ?, 0, ?, ?)
+       ON CONFLICT(tentativa_id) DO UPDATE SET
+         niveis_validados = excluded.niveis_validados,
+         nota = excluded.nota,
+         flag_revisao = 0,
+         publicado_em = COALESCE(avaliacoes.publicado_em, excluded.publicado_em),
+         validado_em = excluded.validado_em`
+    ).bind(reg.id, reg.modelo || 'docente', niveisValidadosJson, calculo.nota, publicadoEm, agora),
+    db.prepare("UPDATE tentativas SET situacao = 'validada' WHERE id = ?").bind(reg.id),
+  ]);
+
+  return resposta(200, {
+    ok: true,
+    tentativa_id: reg.id,
+    nota: calculo.nota,
+    pontos_escolha: calculo.pontos_escolha,
+    pontos_justificativa: calculo.pontos_justificativa,
+    validado_em: agora,
+  });
+}
+
+async function montarDadosNotasModulo(db, moduloId, turmaFiltro) {
+  const m = await db.prepare('SELECT id, versao, titulo, abre_em, fecha_em FROM modulos WHERE id = ? AND ativo = 1').bind(moduloId).first();
+  if (!m) return null;
+
+  const { n: totalQuestoes } = await db.prepare('SELECT COUNT(*) AS n FROM questoes WHERE modulo_id = ? AND versao = ?').bind(m.id, m.versao).first();
+
+  const whereCod = turmaFiltro ? 'WHERE c.turma = ?' : '';
+  const bindsCod = turmaFiltro ? [turmaFiltro] : [];
+  const { results: alunos } = await db.prepare(
+    `SELECT c.hash, c.turma, s.iniciado_em, s.concluido_em, s.protocolo
+     FROM codigos c
+     LEFT JOIN sessoes_modulo s ON s.codigo_hash = c.hash AND s.modulo_id = ? AND s.versao = ?
+     ${whereCod}
+     ORDER BY c.turma ASC, c.hash ASC`
+  ).bind(m.id, m.versao, ...bindsCod).all();
+
+  const whereTent = turmaFiltro ? 'AND c.turma = ?' : '';
+  const { results: tents } = await db.prepare(
+    `SELECT t.codigo_hash, t.situacao, ai.valor AS valor_inicial, af.valor AS valor_final,
+            av.nota, av.flag_revisao
+     FROM tentativas t
+     JOIN questoes q ON q.id = t.questao_id
+     JOIN codigos c ON c.hash = t.codigo_hash
+     JOIN alternativas ai ON ai.questao_id = t.questao_id AND ai.letra = t.escolha_inicial
+     LEFT JOIN alternativas af ON af.questao_id = t.questao_id AND af.letra = t.escolha_final
+     LEFT JOIN avaliacoes av ON av.tentativa_id = t.id
+     WHERE q.modulo_id = ? AND q.versao = ? ${whereTent}`
+  ).bind(m.id, m.versao, ...bindsCod).all();
+
+  const porAluno = new Map();
+  for (const t of tents) {
+    if (!porAluno.has(t.codigo_hash)) {
+      porAluno.set(t.codigo_hash, {
+        respondidas: 0, avaliadas: 0, excecoes: 0,
+        acerto_direto: 0, aprendizagem_mediada: 0, recuo_sob_pressao: 0,
+        soma_nota: 0,
+      });
+    }
+    const a = porAluno.get(t.codigo_hash);
+    if (t.situacao !== 'confronto') a.respondidas++;
+    if (t.flag_revisao === 1 || t.situacao === 'sugerida') a.excecoes++;
+    if (t.nota !== null && t.nota !== undefined && ['publicada', 'validada'].includes(t.situacao)) {
+      a.avaliadas++;
+      a.soma_nota += Number(t.nota);
+    }
+    if (t.valor_final !== null && t.valor_final !== undefined && t.situacao !== 'confronto') {
+      const vi = Number(t.valor_inicial);
+      const vf = Number(t.valor_final);
+      if (vi === 100 && vf === 100) a.acerto_direto++;
+      else if (vi < 100 && vf > vi) a.aprendizagem_mediada++;
+      else if (vi === 100 && vf < 100) a.recuo_sob_pressao++;
+    }
+  }
+
+  const totalQ = Number(totalQuestoes || 5);
+  const linhas = alunos.map((al) => {
+    const st = porAluno.get(al.hash) || {
+      respondidas: 0, avaliadas: 0, excecoes: 0,
+      acerto_direto: 0, aprendizagem_mediada: 0, recuo_sob_pressao: 0, soma_nota: 0,
+    };
+    let status = 'nao_iniciado';
+    if (al.concluido_em) {
+      if (st.excecoes > 0) status = 'em_revisao';
+      else if (st.avaliadas >= totalQ) status = 'avaliado';
+      else status = 'concluido_aguardando_ia';
+    } else if (al.iniciado_em) {
+      status = 'em_andamento';
+    }
+    const notaModulo = st.avaliadas >= totalQ ? arredondar1(st.soma_nota / totalQ) : null;
+    const notaParcial = st.avaliadas > 0 && st.avaliadas < totalQ ? arredondar1(st.soma_nota / st.avaliadas) : null;
+    return {
+      turma: al.turma,
+      codigo_hash: al.hash,
+      modulo_id: m.id,
+      status_modulo: status,
+      protocolo: al.protocolo || '',
+      iniciado_em: al.iniciado_em || '',
+      concluido_em: al.concluido_em || '',
+      questoes_respondidas: st.respondidas,
+      questoes_avaliadas: st.avaliadas,
+      questoes_excecao: st.excecoes,
+      acerto_direto: st.acerto_direto,
+      aprendizagem_mediada: st.aprendizagem_mediada,
+      recuo_sob_pressao: st.recuo_sob_pressao,
+      nota_modulo: notaModulo,
+      nota_parcial: notaParcial,
+    };
+  });
+
+  return { modulo: m, total_questoes: totalQ, linhas };
+}
+
+export async function exportarNotasJson(db, url) {
+  const moduloId = (url.searchParams.get('modulo_id') || '').trim();
+  const turmaFiltro = (url.searchParams.get('turma') || '').trim();
+
+  if (moduloId) {
+    const dados = await montarDadosNotasModulo(db, moduloId, turmaFiltro);
+    if (!dados) return resposta(404, { erro: 'Módulo ativo não encontrado.' });
+    return resposta(200, dados);
+  }
+
+  const { results: modulos } = await db.prepare(
+    'SELECT id, titulo FROM modulos WHERE ativo = 1 ORDER BY publicado_em ASC'
+  ).all();
+  const whereCod = turmaFiltro ? 'WHERE turma = ?' : '';
+  const bindsCod = turmaFiltro ? [turmaFiltro] : [];
+  const { results: alunos } = await db.prepare(
+    `SELECT hash, turma FROM codigos ${whereCod} ORDER BY turma ASC, hash ASC`
+  ).bind(...bindsCod).all();
+
+  const mapa = new Map(alunos.map((a) => [a.hash, { turma: a.turma, codigo_hash: a.hash, modulos: {} }]));
+  for (const m of modulos) {
+    const d = await montarDadosNotasModulo(db, m.id, turmaFiltro);
+    if (!d) continue;
+    for (const l of d.linhas) {
+      const reg = mapa.get(l.codigo_hash);
+      if (reg) {
+        reg.modulos[m.id] = { nota: l.nota_modulo, status: l.status_modulo, protocolo: l.protocolo };
+      }
+    }
+  }
+
+  const linhas = [...mapa.values()].map((reg) => {
+    const notas = Object.values(reg.modulos).map((x) => x.nota).filter((n) => n !== null && n !== undefined);
+    const mediaGeral = notas.length ? arredondar1(notas.reduce((a, b) => a + b, 0) / notas.length) : null;
+    return { ...reg, media_geral: mediaGeral };
+  });
+
+  return resposta(200, { modulos, linhas });
+}
+
+export async function exportarNotasCsv(db, url) {
+  const formato = (url.searchParams.get('formato') || 'modulo').trim();
+  const moduloId = (url.searchParams.get('modulo_id') || '').trim();
+  const turmaFiltro = (url.searchParams.get('turma') || '').trim();
+  const sep = url.searchParams.get('sep') === 'ponto_virgula' ? ';' : ',';
+  const fmtNum = (n) => (n === null || n === undefined ? '' : (sep === ';' ? String(n).replace('.', ',') : String(n)));
+
+  if (formato === 'calibracao') {
+    const where = ["t.situacao != 'confronto'", 'av.niveis_sugeridos IS NOT NULL'];
+    const binds = [];
+    if (moduloId) { where.push('q.modulo_id = ?'); binds.push(moduloId); }
+    if (turmaFiltro) { where.push('c.turma = ?'); binds.push(turmaFiltro); }
+    const limite = Math.min(100, Math.max(1, Number(url.searchParams.get('limite') || 30)));
+    binds.push(limite);
+
+    const { results } = await db.prepare(
+      `SELECT t.id AS tentativa_id, q.modulo_id, q.ordem, af.valor AS valor_final,
+              av.niveis_sugeridos, av.niveis_validados, av.nota, av.flag_revisao, av.motivo_flag,
+              t.justificativa, t.replica
+       FROM tentativas t
+       JOIN questoes q ON q.id = t.questao_id
+       JOIN codigos c ON c.hash = t.codigo_hash
+       LEFT JOIN alternativas af ON af.questao_id = t.questao_id AND af.letra = t.escolha_final
+       JOIN avaliacoes av ON av.tentativa_id = t.id
+       WHERE ${where.join(' AND ')}
+       ORDER BY t.criado_em ASC
+       LIMIT ?`
+    ).bind(...binds).all();
+
+    const cab = [
+      'tentativa_id', 'modulo_id', 'questao_ordem', 'valor_final',
+      'ia_conceitos', 'ia_dados', 'ia_comparacao', 'ia_confronto',
+      'doc_conceitos', 'doc_dados', 'doc_comparacao', 'doc_confronto',
+      'nota_final', 'flag_revisao', 'motivo_flag', 'justificativa', 'replica',
+    ];
+    const rows = results.map((r) => {
+      const ia = extrairMapaNiveis(r.niveis_sugeridos)?.criterios;
+      const doc = extrairMapaNiveis(r.niveis_validados)?.criterios;
+      return [
+        r.tentativa_id, r.modulo_id, r.ordem, r.valor_final ?? '',
+        ia?.conceitos.nivel ?? '', ia?.dados.nivel ?? '', ia?.comparacao.nivel ?? '', ia?.confronto.nivel ?? '',
+        doc?.conceitos.nivel ?? '', doc?.dados.nivel ?? '', doc?.comparacao.nivel ?? '', doc?.confronto.nivel ?? '',
+        fmtNum(r.nota), r.flag_revisao ? 1 : 0, r.motivo_flag || '',
+        String(r.justificativa || '').replace(/\r?\n/g, ' '),
+        String(r.replica || '').replace(/\r?\n/g, ' '),
+      ];
+    });
+    const csv = gerarCsv(cab, rows, sep);
+    return new Response(csv, {
+      headers: {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="platao-calibracao-${moduloId || 'todos'}.csv"`,
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  if (formato === 'matriz') {
+    const { results: modulos } = await db.prepare(
+      'SELECT id, titulo FROM modulos WHERE ativo = 1 ORDER BY publicado_em ASC'
+    ).all();
+    const whereCod = turmaFiltro ? 'WHERE turma = ?' : '';
+    const bindsCod = turmaFiltro ? [turmaFiltro] : [];
+    const { results: alunos } = await db.prepare(
+      `SELECT hash, turma FROM codigos ${whereCod} ORDER BY turma ASC, hash ASC`
+    ).bind(...bindsCod).all();
+
+    const mapa = new Map(alunos.map((a) => [a.hash, { turma: a.turma, codigo_hash: a.hash, cols: {} }]));
+    for (const m of modulos) {
+      const d = await montarDadosNotasModulo(db, m.id, turmaFiltro);
+      if (!d) continue;
+      for (const l of d.linhas) {
+        const reg = mapa.get(l.codigo_hash);
+        if (reg) reg.cols[m.id] = l;
+      }
+    }
+
+    const cab = ['turma', 'codigo_hash'];
+    for (const m of modulos) {
+      cab.push(`${m.id}_nota`, `${m.id}_protocolo`, `${m.id}_status`);
+    }
+    cab.push('media_geral');
+
+    const rows = [...mapa.values()].map((reg) => {
+      const linha = [reg.turma, reg.codigo_hash];
+      const notas = [];
+      for (const m of modulos) {
+        const d = reg.cols[m.id];
+        if (d && d.nota_modulo !== null) notas.push(d.nota_modulo);
+        linha.push(fmtNum(d?.nota_modulo), d?.protocolo || '', d?.status_modulo || 'nao_iniciado');
+      }
+      const media = notas.length ? arredondar1(notas.reduce((a, b) => a + b, 0) / notas.length) : null;
+      linha.push(fmtNum(media));
+      return linha;
+    });
+
+    const csv = gerarCsv(cab, rows, sep);
+    return new Response(csv, {
+      headers: {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="platao-notas-matriz-${turmaFiltro || 'todas'}.csv"`,
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  if (!moduloId) return resposta(400, { erro: 'Informe modulo_id para exportar por módulo.' });
+  const dados = await montarDadosNotasModulo(db, moduloId, turmaFiltro);
+  if (!dados) return resposta(404, { erro: 'Módulo ativo não encontrado.' });
+
+  const cab = [
+    'turma', 'codigo_hash', 'modulo_id', 'status_modulo', 'protocolo',
+    'iniciado_em', 'concluido_em', 'questoes_respondidas', 'questoes_avaliadas',
+    'questoes_excecao', 'acerto_direto', 'aprendizagem_mediada', 'recuo_sob_pressao',
+    'nota_modulo', 'nota_parcial',
+  ];
+  const rows = dados.linhas.map((l) => [
+    l.turma, l.codigo_hash, l.modulo_id, l.status_modulo, l.protocolo,
+    l.iniciado_em, l.concluido_em, l.questoes_respondidas, l.questoes_avaliadas,
+    l.questoes_excecao, l.acerto_direto, l.aprendizagem_mediada, l.recuo_sob_pressao,
+    fmtNum(l.nota_modulo), fmtNum(l.nota_parcial),
+  ]);
+  const csv = gerarCsv(cab, rows, sep);
+  return new Response(csv, {
+    headers: {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename="platao-notas-${moduloId}-${turmaFiltro || 'todas'}.csv"`,
+      'Cache-Control': 'no-store',
+    },
+  });
+}
+
+export async function apagarRespostas(request, db) {
+  let b;
+  try { b = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
+
+  const escopo = String(b?.escopo ?? '').trim();
+  const moduloId = String(b?.modulo_id ?? '').trim();
+  const turma = String(b?.turma ?? '').trim();
+  const apagarCodigos = Boolean(b?.apagar_codigos);
+  const exportouBackup = Boolean(b?.exportou_backup);
+  const confirmacao = String(b?.confirmacao ?? '').trim().toUpperCase();
+
+  if (!['modulo', 'turma', 'tudo'].includes(escopo)) {
+    return resposta(400, { erro: 'Escopo inválido. Use "modulo", "turma" ou "tudo".' });
+  }
+  if (!exportouBackup) {
+    return resposta(400, { erro: 'Confirme que você já exportou o backup CSV das notas antes de apagar.' });
+  }
+  const fraseEsperada = escopo === 'tudo' ? 'APAGAR TUDO' : 'APAGAR';
+  if (confirmacao !== fraseEsperada) {
+    return resposta(400, { erro: `Confirmação inválida. Digite exatamente "${fraseEsperada}".` });
+  }
+
+  let cmds = [];
+  if (escopo === 'modulo') {
+    if (!moduloId) return resposta(400, { erro: 'Informe o modulo_id.' });
+    if (apagarCodigos) return resposta(400, { erro: 'Não é possível apagar códigos ao limpar apenas um módulo.' });
+    cmds = [
+      db.prepare(
+        `DELETE FROM avaliacoes WHERE tentativa_id IN (
+          SELECT t.id FROM tentativas t JOIN questoes q ON q.id = t.questao_id WHERE q.modulo_id = ?
+        )`
+      ).bind(moduloId),
+      db.prepare(
+        `DELETE FROM tentativas WHERE questao_id IN (
+          SELECT id FROM questoes WHERE modulo_id = ?
+        )`
+      ).bind(moduloId),
+      db.prepare('DELETE FROM sessoes_modulo WHERE modulo_id = ?').bind(moduloId),
+    ];
+  } else if (escopo === 'turma') {
+    if (!turma) return resposta(400, { erro: 'Informe o nome da turma.' });
+    cmds = [
+      db.prepare(
+        `DELETE FROM avaliacoes WHERE tentativa_id IN (
+          SELECT t.id FROM tentativas t JOIN codigos c ON c.hash = t.codigo_hash WHERE c.turma = ?
+        )`
+      ).bind(turma),
+      db.prepare(
+        `DELETE FROM tentativas WHERE codigo_hash IN (
+          SELECT hash FROM codigos WHERE turma = ?
+        )`
+      ).bind(turma),
+      db.prepare(
+        `DELETE FROM sessoes_modulo WHERE codigo_hash IN (
+          SELECT hash FROM codigos WHERE turma = ?
+        )`
+      ).bind(turma),
+    ];
+    if (apagarCodigos) {
+      cmds.push(db.prepare('DELETE FROM codigos WHERE turma = ?').bind(turma));
+    }
+  } else {
+    cmds = [
+      db.prepare('DELETE FROM avaliacoes'),
+      db.prepare('DELETE FROM tentativas'),
+      db.prepare('DELETE FROM sessoes_modulo'),
+    ];
+    if (apagarCodigos) {
+      cmds.push(db.prepare('DELETE FROM codigos'));
+    }
+  }
+
+  const results = await db.batch(cmds);
+  const ch = (i) => Number(results[i]?.meta?.changes ?? 0);
+
+  return resposta(200, {
+    ok: true,
+    escopo,
+    modulo_id: escopo === 'modulo' ? moduloId : null,
+    turma: escopo === 'turma' ? turma : null,
+    apagados: {
+      avaliacoes: ch(0),
+      tentativas: ch(1),
+      sessoes_modulo: ch(2),
+      codigos: apagarCodigos && escopo !== 'modulo' ? ch(3) : 0,
+    },
+  });
+}

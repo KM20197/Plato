@@ -1,0 +1,177 @@
+import { execFileSync } from 'node:child_process';
+import { writeFileSync, unlinkSync } from 'node:fs';
+import path from 'node:path';
+
+const BASE = 'http://127.0.0.1:8787';
+const ADMIN = { Authorization: 'Bearer teste', 'Content-Type': 'application/json' };
+let falhas = 0;
+
+function checar(nome, ok, detalhe = '') {
+  if (!ok) falhas++;
+  console.log(ok ? 'ok   ' : 'FALHA', nome, detalhe);
+}
+
+// 5 questões no módulo: q1 com 2 alternativas, q2 com 3 alternativas, q3-q5 com 4 alternativas
+const questoes = [1, 2, 3, 4, 5].map((i) => {
+  const alts = {
+    A: { texto: 'Aprovar X pelo maior VPL', valor: 50, confronto: 'Como recompor o caixa em 2 anos?' },
+    B: { texto: 'Aprovar Y pela liquidez', valor: 100, confronto: 'Qual valor é renunciado ao escolher Y?' },
+  };
+  if (i >= 2) {
+    alts.C = { texto: 'Adiar ambos', valor: 0, confronto: 'Qual o custo de recusar VPL positivo?' };
+  }
+  if (i >= 3) {
+    alts.D = { texto: 'Aprovar X com crédito caro', valor: 0, confronto: 'Há garantia de crédito disponível?' };
+  }
+  return {
+    id: 'q' + i,
+    enunciado: `Caso ${i}: X tem VPL R$ 80 mil e payback 4 anos; Y tem VPL R$ 55 mil e payback 1,5 ano. A empresa precisa recompor caixa em 2 anos.`,
+    conceitos_chave: 'VPL, payback, liquidez',
+    justificativa_esperada: 'Comparar VPL, payback e liquidez usando os números do caso.',
+    alternativas: alts,
+  };
+});
+
+const rAdminHtml = await fetch(`${BASE}/admin`);
+checar('GET /admin carrega Painel do Docente', rAdminHtml.status === 200 && (await rAdminHtml.text()).includes('Painel do Docente'));
+
+const rSemAuth = await fetch(`${BASE}/api/admin/resumo`);
+checar('bloqueia /api/admin/resumo sem token/Access', rSemAuth.status === 401);
+
+// Testa rejeição de questão com apenas 1 alternativa
+const rUmaAlt = await fetch(`${BASE}/api/publicar`, {
+  method: 'POST', headers: ADMIN,
+  body: JSON.stringify({
+    modulo: { id: 'invalido-1', titulo: 'Inválido' },
+    questoes: questoes.map((q, idx) => idx === 0
+      ? { ...q, alternativas: { A: { texto: 'Unica', valor: 100, confronto: 'Por quê?' } } }
+      : q),
+  }),
+});
+checar('bloqueia questão com menos de 2 alternativas', rUmaAlt.status === 400);
+
+const fechaFuturo = new Date(Date.now() + 2 * 86400000).toISOString();
+const rPub = await fetch(`${BASE}/api/publicar`, {
+  method: 'POST', headers: ADMIN,
+  body: JSON.stringify({ modulo: { id: 'financeira-1', titulo: 'Decisões de Investimento', fecha_em: fechaFuturo, duracao_min: 50 }, questoes }),
+});
+checar('publicar módulo com 2, 3 e 4 alternativas', rPub.status === 201);
+
+const lote56 = Array.from({ length: 56 }, (_, i) => `EST-${String(i + 1).padStart(3, '0')}`);
+const r56 = await fetch(`${BASE}/api/admin/codigos`, {
+  method: 'POST', headers: ADMIN,
+  body: JSON.stringify({ turma: 'TurmaCheia', codigos: lote56 }),
+});
+checar('bloqueia mais de 55 códigos na mesma turma', r56.status === 400);
+
+const rCod = await fetch(`${BASE}/api/admin/codigos`, {
+  method: 'POST', headers: ADMIN,
+  body: JSON.stringify({ turma: 'Gestão 2026A', codigos: ['ALUNO-001', 'ALUNO-002'] }),
+});
+checar('cadastrar códigos válidos', rCod.status === 201);
+
+const rLogin = await fetch(`${BASE}/api/entrar`, {
+  method: 'POST', headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ codigo: 'ALUNO-001', aceite_privacidade: true }),
+});
+const { token } = await rLogin.json();
+const ALUNO = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
+
+const justOk = 'Escolho esta alternativa considerando o equilíbrio entre VPL, payback de 1,5 ano versus 4 anos e a restrição severa de liquidez nos próximos 2 anos, avaliando o custo de oportunidade frente às demais opções apresentadas no caso prático.';
+const repOk = 'Mesmo renunciando a parte do VPL total, a sobrevivência do caixa em 2 anos é uma restrição eliminatória sem acesso garantido a crédito.';
+let primeiraTentativaId = '';
+const qtdEsperada = [2, 3, 4, 4, 4];
+
+for (let i = 0; i < 5; i++) {
+  const cur = await (await fetch(`${BASE}/api/modulos/financeira-1/iniciar`, { method: 'POST', headers: ALUNO })).json();
+  checar(`Q${i + 1} exibe ${qtdEsperada[i]} alternativas`, cur.questao.alternativas.length === qtdEsperada[i]);
+
+  if (i === 0) {
+    const rOut = await fetch(`${BASE}/api/tentativas/inicial`, {
+      method: 'POST', headers: ALUNO,
+      body: JSON.stringify({ modulo_id: 'financeira-1', questao_id: cur.questao.id, escolha_visual: 2, justificativa: justOk }),
+    });
+    checar('rejeita escolha_visual fora do limite em questão com 2 alternativas', rOut.status === 400);
+  }
+
+  const rT = await fetch(`${BASE}/api/tentativas/inicial`, {
+    method: 'POST', headers: ALUNO,
+    body: JSON.stringify({ modulo_id: 'financeira-1', questao_id: cur.questao.id, escolha_visual: 0, justificativa: justOk, tempo_resposta_seg: 95, colou_texto: 0, trocas_aba: 0 }),
+  });
+  const dT = await rT.json();
+  if (i === 0) primeiraTentativaId = dT.tentativa_id;
+  await fetch(`${BASE}/api/tentativas/replica`, {
+    method: 'POST', headers: ALUNO,
+    body: JSON.stringify({ tentativa_id: dT.tentativa_id, escolha_visual_final: 1, replica: repOk }),
+  });
+}
+
+const agora = new Date().toISOString();
+const niveisJson = JSON.stringify({
+  valor_final: 50, pontos_escolha: 20, pontos_justificativa: 43.3,
+  criterios: {
+    conceitos: { nivel: 3, trecho: 'equilíbrio entre VPL', pontos: 20, max_pontos: 20 },
+    dados: { nivel: 2, trecho: 'payback de 1,5 ano', pontos: 10, max_pontos: 15 },
+    comparacao: { nivel: 1, trecho: 'custo de oportunidade', pontos: 3.3, max_pontos: 10 },
+    confronto: { nivel: 2, trecho: 'sobrevivência do caixa', pontos: 10, max_pontos: 15 },
+  },
+}).replace(/'/g, "''");
+
+const sqlTmp = path.resolve('.tmp-teste.sql');
+writeFileSync(sqlTmp, `UPDATE tentativas SET situacao='publicada' WHERE id!='${primeiraTentativaId}'; UPDATE tentativas SET situacao='sugerida' WHERE id='${primeiraTentativaId}'; INSERT INTO avaliacoes(tentativa_id,modelo,niveis_sugeridos,nota,flag_revisao,motivo_flag,publicado_em,tentativas_ia) SELECT id,'@cf/google/gemma-4-26b-a4b-it','${niveisJson}',63.3,CASE WHEN id='${primeiraTentativaId}' THEN 1 ELSE 0 END,CASE WHEN id='${primeiraTentativaId}' THEN 'trecho_nao_encontrado' ELSE NULL END,'${agora}',1 FROM tentativas;`, 'utf8');
+const wranglerBin = process.platform === 'win32' ? '.\\node_modules\\.bin\\wrangler.cmd' : 'npx';
+const wranglerArgs = process.platform === 'win32'
+  ? ['d1', 'execute', 'tutor', '--local', '--file', sqlTmp]
+  : ['wrangler', 'd1', 'execute', 'tutor', '--local', '--file', sqlTmp];
+try {
+  execFileSync(wranglerBin, wranglerArgs, { stdio: 'ignore', shell: process.platform === 'win32' });
+} finally {
+  try { unlinkSync(sqlTmp); } catch {}
+}
+
+const rResumo = await (await fetch(`${BASE}/api/admin/resumo`, { headers: ADMIN })).json();
+checar('resumo contabiliza 1 exceção pendente e 5 tentativas', rResumo.fila.excecoes_pendentes === 1 && rResumo.indicadores.total_tentativas === 5);
+
+const rExc = await (await fetch(`${BASE}/api/admin/excecoes?filtro=pendentes`, { headers: ADMIN })).json();
+checar('lista fila de exceções', rExc.total === 1 && rExc.itens[0].tentativa_id === primeiraTentativaId);
+
+const rJsonParcial = await (await fetch(`${BASE}/api/admin/exportar/notas-json?modulo_id=financeira-1`, { headers: ADMIN })).json();
+const linhaAluno = rJsonParcial.linhas.find((l) => l.status_modulo === 'em_revisao');
+checar('não exporta nota_modulo incompleta enquanto há exceção', Boolean(linhaAluno) && linhaAluno.nota_modulo === null);
+
+const rVal = await fetch(`${BASE}/api/admin/avaliacoes/${primeiraTentativaId}/validar`, {
+  method: 'POST', headers: ADMIN,
+  body: JSON.stringify({ niveis: { conceitos: 3, dados: 3, comparacao: 2, confronto: 2 }, observacao: 'Ajustado após revisão.' }),
+});
+const dVal = await rVal.json();
+checar('validação docente recalcula nota 40/60 e limpa exceção', rVal.status === 200 && typeof dVal.nota === 'number');
+
+const rCsvMod = await fetch(`${BASE}/api/admin/exportar/notas?formato=modulo&modulo_id=financeira-1`, { headers: ADMIN });
+const csvBytes = new Uint8Array(await rCsvMod.arrayBuffer());
+const temBom = csvBytes[0] === 0xEF && csvBytes[1] === 0xBB && csvBytes[2] === 0xBF;
+const csvMod = new TextDecoder('utf-8', { ignoreBOM: true }).decode(csvBytes);
+checar('CSV por módulo tem BOM UTF-8 e cabeçalho esperado', rCsvMod.status === 200 && temBom && csvMod.startsWith('\uFEFFturma,codigo_hash,modulo_id'));
+
+const rCsvMat = await fetch(`${BASE}/api/admin/exportar/notas?formato=matriz&sep=ponto_virgula`, { headers: ADMIN });
+const csvMat = await rCsvMat.text();
+checar('CSV matriz aceita ponto e vírgula', rCsvMat.status === 200 && csvMat.includes('media_geral'));
+
+const rCsvCal = await fetch(`${BASE}/api/admin/exportar/notas?formato=calibracao&limite=30`, { headers: ADMIN });
+const csvCal = await rCsvCal.text();
+checar('CSV calibração omite codigo_hash (avaliação às cegas)', rCsvCal.status === 200 && !csvCal.includes('codigo_hash') && csvCal.includes('doc_conceitos'));
+
+const rDelBad = await fetch(`${BASE}/api/admin/apagar-respostas`, {
+  method: 'POST', headers: ADMIN,
+  body: JSON.stringify({ escopo: 'turma', turma: 'Gestão 2026A', exportou_backup: false, confirmacao: 'APAGAR' }),
+});
+checar('bloqueia exclusão sem confirmação de backup', rDelBad.status === 400);
+
+const rDelOk = await fetch(`${BASE}/api/admin/apagar-respostas`, {
+  method: 'POST', headers: ADMIN,
+  body: JSON.stringify({ escopo: 'turma', turma: 'Gestão 2026A', apagar_codigos: true, exportou_backup: true, confirmacao: 'APAGAR' }),
+});
+const dDel = await rDelOk.json();
+checar('apaga avaliações, tentativas, sessões e códigos da turma', rDelOk.status === 200 && dDel.apagados.tentativas === 5 && dDel.apagados.codigos === 2);
+
+console.log('falhas:', falhas);
+if (falhas > 0) process.exit(1);

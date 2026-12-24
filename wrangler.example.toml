@@ -1,0 +1,34 @@
+name = "platao-tutor"
+main = "src/worker.js"
+account_id = "SEU_ACCOUNT_ID_CLOUDFLARE"
+compatibility_date = "2026-10-01"
+
+[triggers]
+crons = ["*/10 * * * *"]
+
+[vars]
+MODELO_IA = "@cf/google/gemma-4-26b-a4b-it"
+LIMITE_CONFRONTO_NEURONS = "6500"
+LIMITE_TOTAL_NEURONS = "9500"
+NEURONS_POR_CONFRONTO = "18"
+NEURONS_POR_CORRECAO = "28"
+LOTE_CORRECAO = "5"
+MAX_TENTATIVAS_IA = "3"
+LIMITE_TROCAS_ABA = "6"
+
+MAX_ALUNOS_TURMA = "55"
+MAX_ALUNOS_SEMESTRE = "110"
+
+GEMINI_MODEL = ""
+
+ACCESS_TEAM_DOMAIN = ""
+ACCESS_AUD = ""
+ACCESS_ALLOWED_EMAILS = ""
+
+[[d1_databases]]
+binding = "DB"
+database_name = "tutor"
+database_id = "SEU_DATABASE_ID_D1"
+
+[ai]
+binding = "AI"

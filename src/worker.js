@@ -1,0 +1,724 @@
+import { APP_HTML, MANIFEST_JSON } from './app-html.js';
+import { ADMIN_HTML } from './admin-html.js';
+import { gerarConfronto } from './confronto.js';
+import { processarFila } from './avaliador.js';
+import {
+  apagarRespostas,
+  cadastrarCodigos,
+  exportarNotasCsv,
+  exportarNotasJson,
+  listarExcecoes,
+  obterResumoPainel,
+  validarTentativaDocente,
+} from './admin.js';
+
+const QUESTOES_POR_MODULO = 5;
+const MIN_ALTERNATIVAS = 2;
+const LETRAS = ['A', 'B', 'C', 'D'];
+const TTL_SESSAO_SEG = 4 * 60 * 60;
+const TOLERANCIA_REPLICA_MS = 60 * 1000;
+const JANELA_CONTESTACAO_MS = 7 * 24 * 60 * 60 * 1000;
+
+const resposta = (status, corpo) => Response.json(corpo, { status });
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+let jwksCache = { url: '', exp: 0, keys: [] };
+
+function tokenIgual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+function toBase64Url(str) {
+  const bytes = enc.encode(str);
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function fromBase64UrlBytes(b64u) {
+  const pad = b64u.length % 4 ? '='.repeat(4 - (b64u.length % 4)) : '';
+  const bin = atob(b64u.replace(/-/g, '+').replace(/_/g, '/') + pad);
+  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+}
+
+function fromBase64Url(b64u) {
+  return dec.decode(fromBase64UrlBytes(b64u));
+}
+
+async function sha256Hex(texto) {
+  const buf = await crypto.subtle.digest('SHA-256', enc.encode(texto));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function hmacHex(segredo, texto) {
+  const key = await crypto.subtle.importKey('raw', enc.encode(segredo), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(texto));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function segredoSessao(env) {
+  return env.SESSION_SECRET || env.ADMIN_TOKEN || '';
+}
+
+async function criarTokenSessao(env, payload) {
+  const corpo = toBase64Url(JSON.stringify(payload));
+  const ass = await hmacHex(segredoSessao(env), corpo);
+  return `${corpo}.${ass}`;
+}
+
+async function verificarTokenSessao(request, env) {
+  const auth = request.headers.get('Authorization') ?? '';
+  if (!auth.startsWith('Bearer ')) return null;
+  const [corpo, ass] = auth.slice(7).split('.');
+  if (!corpo || !ass || !segredoSessao(env)) return null;
+  const esperada = await hmacHex(segredoSessao(env), corpo);
+  if (!tokenIgual(ass, esperada)) return null;
+  try {
+    const dados = JSON.parse(fromBase64Url(corpo));
+    if (!dados.hash || !dados.exp || dados.exp < Math.floor(Date.now() / 1000)) return null;
+    return dados;
+  } catch {
+    return null;
+  }
+}
+
+async function verificarCloudflareAccessJwt(request, env) {
+  const team = String(env.ACCESS_TEAM_DOMAIN ?? '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  const aud = String(env.ACCESS_AUD ?? '').trim();
+  const jwt = request.headers.get('Cf-Access-Jwt-Assertion');
+  if (!team || !aud || !jwt) return false;
+
+  const partes = jwt.split('.');
+  if (partes.length !== 3) return false;
+  try {
+    const header = JSON.parse(fromBase64Url(partes[0]));
+    const payload = JSON.parse(fromBase64Url(partes[1]));
+    if (header.alg !== 'RS256' || !header.kid) return false;
+
+    const agora = Math.floor(Date.now() / 1000);
+    if (typeof payload.exp !== 'number' || payload.exp < agora) return false;
+    if (typeof payload.nbf === 'number' && payload.nbf > agora + 30) return false;
+    const audOk = Array.isArray(payload.aud) ? payload.aud.includes(aud) : payload.aud === aud;
+    if (!audOk) return false;
+    const issEsperado = `https://${team}`;
+    if (payload.iss !== issEsperado) return false;
+
+    const permitidos = String(env.ACCESS_ALLOWED_EMAILS ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    if (permitidos.length > 0 && !permitidos.includes(String(payload.email ?? '').toLowerCase())) {
+      return false;
+    }
+
+    const certsUrl = `${issEsperado}/cdn-cgi/access/certs`;
+    if (jwksCache.url !== certsUrl || jwksCache.exp < agora || !jwksCache.keys.length) {
+      const r = await fetch(certsUrl);
+      if (!r.ok) return false;
+      const data = await r.json();
+      jwksCache = { url: certsUrl, exp: agora + 3600, keys: Array.isArray(data?.keys) ? data.keys : [] };
+    }
+    const jwk = jwksCache.keys.find((k) => k.kid === header.kid);
+    if (!jwk) return false;
+
+    const key = await crypto.subtle.importKey(
+      'jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']
+    );
+    const sigBytes = fromBase64UrlBytes(partes[2]);
+    return await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, sigBytes, enc.encode(`${partes[0]}.${partes[1]}`));
+  } catch {
+    return false;
+  }
+}
+
+async function autenticarAdmin(request, env) {
+  const esperado = env.ADMIN_TOKEN ? `Bearer ${env.ADMIN_TOKEN}` : '';
+  if (esperado && tokenIgual(request.headers.get('Authorization') ?? '', esperado)) {
+    return true;
+  }
+  return await verificarCloudflareAccessJwt(request, env);
+}
+
+async function ordemAlternativas(codigoHash, questaoId, letrasPresentes = LETRAS) {
+  const h = await sha256Hex(`${codigoHash}|${questaoId}`);
+  const arr = LETRAS.filter((l) => letrasPresentes.includes(l));
+  for (let i = arr.length - 1; i > 0; i--) {
+    const byte = parseInt(h.slice((arr.length - 1 - i) * 2, (arr.length - i) * 2), 16);
+    const j = byte % (i + 1);
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+async function gerarProtocolo(env, codigoHash, moduloId, versao) {
+  const mac = await hmacHex(segredoSessao(env), `${codigoHash}:${moduloId}:${versao}`);
+  const slug = moduloId.replace(/[^a-z0-9]/gi, '').slice(0, 4).toUpperCase();
+  return `PLT-${slug}-${mac.slice(0, 8).toUpperCase()}`;
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method;
+
+    if (method === 'GET' && path === '/') {
+      return new Response(APP_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+    }
+    if (method === 'GET' && (path === '/admin' || path === '/admin/')) {
+      return new Response(ADMIN_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+    }
+    if (method === 'GET' && path === '/manifest.webmanifest') {
+      return new Response(MANIFEST_JSON, { headers: { 'Content-Type': 'application/manifest+json; charset=utf-8' } });
+    }
+
+    if (path === '/api/publicar') {
+      if (method !== 'POST') return resposta(405, { erro: 'Use POST.' });
+      if (!(await autenticarAdmin(request, env))) return resposta(401, { erro: 'Token inválido.' });
+      let dados;
+      try { dados = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
+      const erros = validarModulo(dados);
+      if (erros.length) return resposta(400, { erro: erros.join(' ') });
+      try { return await publicarModulo(env.DB, dados); }
+      catch (e) { console.error(e); return resposta(500, { erro: 'Falha ao gravar. Nada foi publicado.' }); }
+    }
+
+    if (path.startsWith('/api/admin/')) {
+      if (!(await autenticarAdmin(request, env))) return resposta(401, { erro: 'Autenticação administrativa necessária.' });
+
+      if (path === '/api/admin/codigos' && method === 'POST') return await cadastrarCodigos(request, env);
+      if (path === '/api/admin/resumo' && method === 'GET') return await obterResumoPainel(env, url);
+      if (path === '/api/admin/excecoes' && method === 'GET') return await listarExcecoes(env.DB, url);
+      if (path === '/api/admin/exportar/notas' && method === 'GET') return await exportarNotasCsv(env.DB, url);
+      if (path === '/api/admin/exportar/notas-json' && method === 'GET') return await exportarNotasJson(env.DB, url);
+      if (path === '/api/admin/apagar-respostas' && method === 'POST') return await apagarRespostas(request, env.DB);
+      if (path === '/api/admin/status-fila' && method === 'GET') return await statusFila(env.DB);
+      if (path === '/api/admin/processar-fila' && method === 'POST') {
+        let body = {};
+        try { body = await request.json(); } catch { /* corpo opcional */ }
+        const limiteLote = body?.limite ? Number(body.limite) : undefined;
+        const resumo = await processarFila(env, { limiteLote });
+        return resposta(200, resumo);
+      }
+      const mVal = /^\/api\/admin\/avaliacoes\/([a-zA-Z0-9_-]+)\/validar$/.exec(path);
+      if (mVal && method === 'POST') return await validarTentativaDocente(request, env.DB, mVal[1]);
+
+      return resposta(404, { erro: 'Rota administrativa inexistente.' });
+    }
+
+    if (path === '/api/entrar' && method === 'POST') {
+      let body;
+      try { body = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
+      const codigo = String(body?.codigo ?? '').trim().toUpperCase();
+      if (!body?.aceite_privacidade) return resposta(400, { erro: 'É obrigatório confirmar ciência do aviso de privacidade e IA.' });
+      if (!codigo) return resposta(400, { erro: 'Informe o código individual.' });
+      const hash = await sha256Hex(codigo);
+      const reg = await env.DB.prepare('SELECT hash, turma FROM codigos WHERE hash = ?').bind(hash).first();
+      if (!reg) return resposta(401, { erro: 'Código não encontrado.' });
+      const exp = Math.floor(Date.now() / 1000) + TTL_SESSAO_SEG;
+      const token = await criarTokenSessao(env, { hash: reg.hash, turma: reg.turma, exp });
+      return resposta(200, { token, turma: reg.turma, expira_em: new Date(exp * 1000).toISOString() });
+    }
+
+    const sessao = await verificarTokenSessao(request, env);
+    if (!sessao) return resposta(401, { erro: 'Autenticação necessária.' });
+
+    if (path === '/api/modulos' && method === 'GET') return await listarModulos(env.DB, sessao);
+
+    const mIniciar = /^\/api\/modulos\/([a-z0-9-]+)\/iniciar$/.exec(path);
+    if (mIniciar && method === 'POST') return await iniciarOuRetomarModulo(env, sessao, mIniciar[1]);
+
+    if (path === '/api/tentativas/inicial' && method === 'POST') return await registrarEscolhaInicial(request, env, sessao);
+    if (path === '/api/tentativas/replica' && method === 'POST') return await registrarReplicaFinal(request, env, sessao);
+
+    const mRes = /^\/api\/modulos\/([a-z0-9-]+)\/resultado$/.exec(path);
+    if (mRes && method === 'GET') return await consultarResultado(env.DB, sessao, mRes[1]);
+
+    const mCont = /^\/api\/avaliacoes\/([a-zA-Z0-9_-]+)\/contestar$/.exec(path);
+    if (mCont && method === 'POST') return await contestarAvaliacao(request, env.DB, sessao, mCont[1]);
+
+    return resposta(404, { erro: 'Rota inexistente.' });
+  },
+
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(processarFila(env));
+  },
+};
+
+// ---------------- ETAPA 1 (v2) ----------------
+
+function validarModulo(d) {
+  const erros = [];
+  const texto = (v, max) => typeof v === 'string' && v.trim() !== '' && v.length <= max;
+  if (!/^[a-z0-9-]{1,40}$/.test(d?.modulo?.id ?? '')) erros.push('Id do módulo: use minúsculas, números e hífen.');
+  if (!texto(d?.modulo?.titulo, 120)) erros.push('Título do módulo ausente.');
+  const { abre_em: a1, fecha_em: f1, duracao_min: dur } = d?.modulo ?? {};
+  if ([a1, f1].some((x) => x && Number.isNaN(Date.parse(x)))) erros.push('Data inválida.');
+  if (a1 && f1 && Date.parse(f1) <= Date.parse(a1)) erros.push('fecha_em deve ser posterior a abre_em.');
+  const durNum = dur === undefined || dur === null ? 50 : dur;
+  if (!Number.isInteger(durNum) || durNum < 10 || durNum > 240) erros.push('duracao_min deve ser inteiro entre 10 e 240.');
+  const qs = Array.isArray(d?.questoes) ? d.questoes : [];
+  if (qs.length !== QUESTOES_POR_MODULO) erros.push(`O módulo exige ${QUESTOES_POR_MODULO} questões; há ${qs.length}.`);
+  const ids = new Set();
+  for (const q of qs) {
+    const n = q?.id;
+    if (!texto(n, 20) || ids.has(n)) erros.push(`Id de questão ausente ou repetido: ${n}.`);
+    ids.add(n);
+    if (!texto(q?.enunciado, 3000)) erros.push(`${n}: enunciado ausente ou longo.`);
+    if (q?.conceitos_chave !== undefined && (typeof q.conceitos_chave !== 'string' || q.conceitos_chave.length > 500)) {
+      erros.push(`${n}: conceitos_chave inválido ou longo.`);
+    }
+    if (!texto(q?.justificativa_esperada, 2000)) erros.push(`${n}: justificativa_esperada ausente ou longa.`);
+    const altObj = q?.alternativas;
+    if (!altObj || typeof altObj !== 'object' || Array.isArray(altObj)) {
+      erros.push(`${n}: alternativas ausentes.`);
+      continue;
+    }
+    const chavesInvalidas = Object.keys(altObj).filter((k) => !LETRAS.includes(k));
+    if (chavesInvalidas.length) erros.push(`${n}: letras inválidas nas alternativas (${chavesInvalidas.join(', ')}). Use apenas A, B, C ou D.`);
+    const presentes = LETRAS.filter((l) => altObj[l] !== undefined && altObj[l] !== null);
+    if (presentes.length < MIN_ALTERNATIVAS || presentes.length > LETRAS.length) {
+      erros.push(`${n}: informe entre ${MIN_ALTERNATIVAS} e ${LETRAS.length} alternativas; há ${presentes.length}.`);
+    }
+    for (const l of presentes) {
+      const a = altObj[l];
+      if (!texto(a?.texto, 600) || !texto(a?.confronto, 400)) erros.push(`${n}: alternativa ${l} sem texto ou confronto.`);
+      if (![0, 50, 100].includes(a?.valor)) erros.push(`${n}: valor_${l} deve ser 0, 50 ou 100.`);
+    }
+    if (presentes.filter((l) => altObj[l]?.valor === 100).length !== 1) erros.push(`${n}: exatamente uma alternativa vale 100.`);
+  }
+  return erros;
+}
+
+async function publicarModulo(db, { modulo, questoes }) {
+  const { v } = await db.prepare('SELECT COALESCE(MAX(versao),0) AS v FROM modulos WHERE id = ?').bind(modulo.id).first();
+  const usado = await db.prepare('SELECT 1 FROM tentativas t JOIN questoes q ON q.id = t.questao_id WHERE q.modulo_id = ? LIMIT 1').bind(modulo.id).first();
+  if (usado) return resposta(409, { erro: 'O módulo já tem respostas. Publique com outro id.' });
+  const versao = v + 1;
+  const duracao = Number.isInteger(modulo.duracao_min) ? modulo.duracao_min : 50;
+  const cmds = [
+    db.prepare('UPDATE modulos SET ativo = 0 WHERE id = ?').bind(modulo.id),
+    db.prepare('INSERT INTO modulos (id, versao, titulo, abre_em, fecha_em, duracao_min, ativo) VALUES (?,?,?,?,?,?,1)')
+      .bind(modulo.id, versao, modulo.titulo.trim(), modulo.abre_em || null, modulo.fecha_em || null, duracao),
+  ];
+  for (let idx = 0; idx < questoes.length; idx++) {
+    const q = questoes[idx];
+    const qid = `${modulo.id}:${versao}:${q.id}`;
+    cmds.push(
+      db.prepare('INSERT INTO questoes (id, modulo_id, versao, ordem, enunciado, conceitos_chave, justificativa_esperada) VALUES (?,?,?,?,?,?,?)')
+        .bind(qid, modulo.id, versao, idx + 1, q.enunciado.trim(), (q.conceitos_chave || '').trim(), q.justificativa_esperada.trim())
+    );
+    for (const l of LETRAS) {
+      const a = q.alternativas?.[l];
+      if (!a) continue;
+      cmds.push(db.prepare('INSERT INTO alternativas (questao_id, letra, texto, valor, confronto) VALUES (?,?,?,?,?)')
+        .bind(qid, l, a.texto.trim(), a.valor, a.confronto.trim()));
+    }
+  }
+  await db.batch(cmds);
+  return resposta(201, { modulo: modulo.id, versao, questoes: questoes.length, duracao_min: duracao });
+}
+
+// ---------------- ETAPA 2 (FLUXO DO ALUNO) ----------------
+
+function estaAberto(m, agoraMs) {
+  if (m.abre_em && agoraMs < Date.parse(m.abre_em)) return false;
+  if (m.fecha_em && agoraMs > Date.parse(m.fecha_em)) return false;
+  return true;
+}
+
+async function listarModulos(db, sessao) {
+  const agora = Date.now();
+  const { results } = await db.prepare(
+    `SELECT m.id, m.versao, m.titulo, m.abre_em, m.fecha_em, m.duracao_min,
+            s.iniciado_em, s.concluido_em, s.protocolo,
+            (SELECT COUNT(*) FROM questoes q WHERE q.modulo_id = m.id AND q.versao = m.versao) AS total_questoes,
+            (SELECT COUNT(*) FROM tentativas t JOIN questoes q ON q.id = t.questao_id
+              WHERE q.modulo_id = m.id AND q.versao = m.versao AND t.codigo_hash = ? AND t.situacao != 'confronto') AS respondidas
+     FROM modulos m
+     LEFT JOIN sessoes_modulo s ON s.modulo_id = m.id AND s.versao = m.versao AND s.codigo_hash = ?
+     WHERE m.ativo = 1
+     ORDER BY m.publicado_em DESC`
+  ).bind(sessao.hash, sessao.hash).all();
+
+  return resposta(200, {
+    modulos: results.map((m) => ({
+      id: m.id,
+      titulo: m.titulo,
+      abre_em: m.abre_em,
+      fecha_em: m.fecha_em,
+      duracao_min: m.duracao_min,
+      aberto: estaAberto(m, agora),
+      iniciado: Boolean(m.iniciado_em),
+      concluido: Boolean(m.concluido_em),
+      protocolo: m.protocolo,
+      respondidas: m.respondidas,
+      total_questoes: m.total_questoes,
+    })),
+  });
+}
+
+async function iniciarOuRetomarModulo(env, sessao, moduloId) {
+  const db = env.DB;
+  const m = await db.prepare('SELECT * FROM modulos WHERE id = ? AND ativo = 1').bind(moduloId).first();
+  if (!m) return resposta(404, { erro: 'Módulo não encontrado.' });
+
+  let ses = await db.prepare(
+    'SELECT * FROM sessoes_modulo WHERE codigo_hash = ? AND modulo_id = ? AND versao = ?'
+  ).bind(sessao.hash, m.id, m.versao).first();
+
+  if (ses?.concluido_em) {
+    return resposta(200, { concluido: true, protocolo: ses.protocolo, modulo_titulo: m.titulo });
+  }
+
+  const agora = Date.now();
+  if (!estaAberto(m, agora)) {
+    return resposta(403, { erro: 'Este módulo está fora do período de abertura.' });
+  }
+
+  if (!ses) {
+    const iniciadoEm = new Date(agora).toISOString();
+    await db.prepare(
+      'INSERT INTO sessoes_modulo (codigo_hash, modulo_id, versao, iniciado_em) VALUES (?,?,?,?)'
+    ).bind(sessao.hash, m.id, m.versao, iniciadoEm).run();
+    ses = { iniciado_em: iniciadoEm };
+  }
+
+  const expiraMs = Math.min(
+    Date.parse(ses.iniciado_em) + m.duracao_min * 60 * 1000,
+    m.fecha_em ? Date.parse(m.fecha_em) : Infinity
+  );
+  if (agora > expiraMs) {
+    return resposta(403, { erro: 'Tempo individual deste módulo encerrado.' });
+  }
+
+  const { results: qs } = await db.prepare(
+    'SELECT id, ordem, enunciado FROM questoes WHERE modulo_id = ? AND versao = ? ORDER BY ordem ASC'
+  ).bind(m.id, m.versao).all();
+
+  const { results: tents } = await db.prepare(
+    `SELECT t.id, t.questao_id, t.escolha_inicial, t.confronto, t.situacao
+     FROM tentativas t JOIN questoes q ON q.id = t.questao_id
+     WHERE t.codigo_hash = ? AND q.modulo_id = ? AND q.versao = ?`
+  ).bind(sessao.hash, m.id, m.versao).all();
+
+  const mapaT = new Map(tents.map((t) => [t.questao_id, t]));
+  const pendente = qs.find((q) => {
+    const t = mapaT.get(q.id);
+    return !t || t.situacao === 'confronto';
+  });
+
+  if (!pendente) {
+    const protocolo = await gerarProtocolo(env, sessao.hash, m.id, m.versao);
+    await db.prepare(
+      'UPDATE sessoes_modulo SET concluido_em = ?, protocolo = ? WHERE codigo_hash = ? AND modulo_id = ? AND versao = ?'
+    ).bind(new Date(agora).toISOString(), protocolo, sessao.hash, m.id, m.versao).run();
+    return resposta(200, { concluido: true, protocolo, modulo_titulo: m.titulo });
+  }
+
+  const { results: alts } = await db.prepare(
+    'SELECT letra, texto FROM alternativas WHERE questao_id = ?'
+  ).bind(pendente.id).all();
+  const ordem = await ordemAlternativas(sessao.hash, pendente.id, alts.map((a) => a.letra));
+  const mapaAlt = new Map(alts.map((a) => [a.letra, a.texto]));
+  const alternativasVisuais = ordem.map((letraReal, idx) => ({
+    indice_visual: idx,
+    rotulo: LETRAS[idx],
+    texto: mapaAlt.get(letraReal),
+  }));
+
+  const tExist = mapaT.get(pendente.id);
+  const basePayload = {
+    concluido: false,
+    modulo_titulo: m.titulo,
+    indice: pendente.ordem,
+    total: qs.length,
+    expira_em: new Date(expiraMs).toISOString(),
+    questao: { id: pendente.id, enunciado: pendente.enunciado, alternativas: alternativasVisuais },
+  };
+
+  if (tExist && tExist.situacao === 'confronto') {
+    return resposta(200, {
+      ...basePayload,
+      etapa: 'confronto',
+      tentativa_id: tExist.id,
+      confronto: tExist.confronto,
+      escolha_visual_inicial: ordem.indexOf(tExist.escolha_inicial),
+    });
+  }
+
+  return resposta(200, { ...basePayload, etapa: 'inicial' });
+}
+
+async function registrarEscolhaInicial(request, env, sessao) {
+  const db = env.DB;
+  let b;
+  try { b = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
+
+  const { modulo_id, questao_id, escolha_visual, justificativa, tempo_resposta_seg, colou_texto, trocas_aba } = b ?? {};
+  const just = String(justificativa ?? '').trim();
+  if (!Number.isInteger(escolha_visual) || escolha_visual < 0 || escolha_visual > 3) {
+    return resposta(400, { erro: 'Alternativa inválida.' });
+  }
+  if (just.length < 200 || just.length > 1000) {
+    return resposta(400, { erro: 'A justificativa deve ter entre 200 e 1.000 caracteres.' });
+  }
+
+  const q = await db.prepare(
+    `SELECT q.id, q.modulo_id, q.versao, q.enunciado, m.duracao_min, m.fecha_em, s.iniciado_em, s.concluido_em
+     FROM questoes q
+     JOIN modulos m ON m.id = q.modulo_id AND m.versao = q.versao AND m.ativo = 1
+     JOIN sessoes_modulo s ON s.modulo_id = m.id AND s.versao = m.versao AND s.codigo_hash = ?
+     WHERE q.id = ? AND q.modulo_id = ?`
+  ).bind(sessao.hash, questao_id, modulo_id).first();
+
+  if (!q) return resposta(404, { erro: 'Sessão ou questão não encontrada.' });
+  if (q.concluido_em) return resposta(409, { erro: 'Módulo já concluído.' });
+
+  const expiraMs = Math.min(Date.parse(q.iniciado_em) + q.duracao_min * 60 * 1000, q.fecha_em ? Date.parse(q.fecha_em) : Infinity);
+  if (Date.now() > expiraMs) return resposta(403, { erro: 'Tempo individual encerrado.' });
+
+  const jaExiste = await db.prepare('SELECT id FROM tentativas WHERE codigo_hash = ? AND questao_id = ?').bind(sessao.hash, q.id).first();
+  if (jaExiste) return resposta(409, { erro: 'Esta questão já possui escolha inicial registrada.' });
+
+  const { results: alts } = await db.prepare('SELECT letra, texto, confronto FROM alternativas WHERE questao_id = ?').bind(q.id).all();
+  const ordem = await ordemAlternativas(sessao.hash, q.id, alts.map((a) => a.letra));
+  if (escolha_visual < 0 || escolha_visual >= ordem.length) {
+    return resposta(400, { erro: 'Alternativa inválida para esta questão.' });
+  }
+  const letraReal = ordem[escolha_visual];
+  const escolhida = alts.find((a) => a.letra === letraReal);
+  const outras = alts.filter((a) => a.letra !== letraReal);
+
+  const conf = await gerarConfronto(env, {
+    enunciado: q.enunciado,
+    alternativaLetra: LETRAS[escolha_visual],
+    alternativaTexto: escolhida.texto,
+    outrasAlternativas: outras.map((o) => ({ letra: LETRAS[ordem.indexOf(o.letra)], texto: o.texto })),
+    justificativa: just,
+    confrontoReserva: escolhida.confronto,
+  });
+
+  const tentativaId = crypto.randomUUID();
+  await db.prepare(
+    `INSERT INTO tentativas
+      (id, codigo_hash, questao_id, escolha_inicial, justificativa, confronto, origem_confronto, tempo_resposta_seg, colou_texto, trocas_aba, situacao)
+     VALUES (?,?,?,?,?,?,?,?,?,?, 'confronto')`
+  ).bind(
+    tentativaId, sessao.hash, q.id, letraReal, just, conf.texto, conf.origem,
+    Number.isFinite(Number(tempo_resposta_seg)) ? Math.max(0, Math.round(Number(tempo_resposta_seg))) : null,
+    colou_texto ? 1 : 0,
+    Number.isFinite(Number(trocas_aba)) ? Math.max(0, Math.round(Number(trocas_aba))) : 0
+  ).run();
+
+  return resposta(201, { tentativa_id: tentativaId, confronto: conf.texto, origem_confronto: conf.origem });
+}
+
+async function registrarReplicaFinal(request, env, sessao) {
+  const db = env.DB;
+  let b;
+  try { b = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
+
+  const { tentativa_id, escolha_visual_final, replica } = b ?? {};
+  const rep = String(replica ?? '').trim();
+  if (!Number.isInteger(escolha_visual_final) || escolha_visual_final < 0 || escolha_visual_final > 3) {
+    return resposta(400, { erro: 'Escolha final inválida.' });
+  }
+  if (rep.length < 80 || rep.length > 800) {
+    return resposta(400, { erro: 'A réplica deve ter entre 80 e 800 caracteres.' });
+  }
+
+  const t = await db.prepare(
+    `SELECT t.id, t.questao_id, t.situacao, q.modulo_id, q.versao,
+            m.duracao_min, m.fecha_em, s.iniciado_em
+     FROM tentativas t
+     JOIN questoes q ON q.id = t.questao_id
+     JOIN modulos m ON m.id = q.modulo_id AND m.versao = q.versao
+     JOIN sessoes_modulo s ON s.modulo_id = m.id AND s.versao = m.versao AND s.codigo_hash = t.codigo_hash
+     WHERE t.id = ? AND t.codigo_hash = ?`
+  ).bind(tentativa_id, sessao.hash).first();
+
+  if (!t) return resposta(404, { erro: 'Tentativa não encontrada.' });
+  if (t.situacao !== 'confronto') return resposta(409, { erro: 'Réplica já registrada para esta questão.' });
+
+  const expiraMs = Math.min(Date.parse(t.iniciado_em) + t.duracao_min * 60 * 1000, t.fecha_em ? Date.parse(t.fecha_em) : Infinity);
+  if (Date.now() > expiraMs + TOLERANCIA_REPLICA_MS) {
+    return resposta(403, { erro: 'Tempo individual encerrado.' });
+  }
+
+  const { results: altsFinal } = await db.prepare('SELECT letra FROM alternativas WHERE questao_id = ?').bind(t.questao_id).all();
+  const ordem = await ordemAlternativas(sessao.hash, t.questao_id, altsFinal.map((a) => a.letra));
+  if (escolha_visual_final < 0 || escolha_visual_final >= ordem.length) {
+    return resposta(400, { erro: 'Escolha final inválida para esta questão.' });
+  }
+  const letraFinal = ordem[escolha_visual_final];
+
+  await db.prepare(
+    `UPDATE tentativas SET replica = ?, escolha_final = ?, situacao = 'pendente' WHERE id = ?`
+  ).bind(rep, letraFinal, t.id).run();
+
+  const { total } = await db.prepare('SELECT COUNT(*) AS total FROM questoes WHERE modulo_id = ? AND versao = ?').bind(t.modulo_id, t.versao).first();
+  const { feitas } = await db.prepare(
+    `SELECT COUNT(*) AS feitas FROM tentativas t JOIN questoes q ON q.id = t.questao_id
+     WHERE t.codigo_hash = ? AND q.modulo_id = ? AND q.versao = ? AND t.situacao != 'confronto'`
+  ).bind(sessao.hash, t.modulo_id, t.versao).first();
+
+  if (feitas >= total) {
+    const protocolo = await gerarProtocolo(env, sessao.hash, t.modulo_id, t.versao);
+    await db.prepare(
+      'UPDATE sessoes_modulo SET concluido_em = ?, protocolo = ? WHERE codigo_hash = ? AND modulo_id = ? AND versao = ?'
+    ).bind(new Date().toISOString(), protocolo, sessao.hash, t.modulo_id, t.versao).run();
+    return resposta(200, { concluido: true, protocolo });
+  }
+
+  return resposta(200, { concluido: false, feitas, total });
+}
+
+async function consultarResultado(db, sessao, moduloId) {
+  const m = await db.prepare('SELECT * FROM modulos WHERE id = ? AND ativo = 1').bind(moduloId).first();
+  if (!m) return resposta(404, { erro: 'Módulo não encontrado.' });
+
+  const ses = await db.prepare(
+    'SELECT * FROM sessoes_modulo WHERE codigo_hash = ? AND modulo_id = ? AND versao = ?'
+  ).bind(sessao.hash, m.id, m.versao).first();
+  if (!ses?.concluido_em) return resposta(403, { erro: 'Módulo ainda não concluído.' });
+
+  const agora = Date.now();
+  if (m.fecha_em && agora < Date.parse(m.fecha_em)) {
+    return resposta(200, {
+      liberado: false,
+      titulo: m.titulo,
+      protocolo: ses.protocolo,
+      mensagem: 'Notas e gabarito ficam bloqueados até o encerramento do prazo geral do módulo.',
+    });
+  }
+
+  const { results } = await db.prepare(
+    `SELECT t.id AS tentativa_id, t.escolha_inicial, t.escolha_final, t.situacao,
+            ai.valor AS valor_inicial, af.valor AS valor_final,
+            av.nota, av.niveis_sugeridos, av.niveis_validados, av.publicado_em, av.validado_em, av.contestacao
+     FROM tentativas t
+     JOIN questoes q ON q.id = t.questao_id
+     JOIN alternativas ai ON ai.questao_id = t.questao_id AND ai.letra = t.escolha_inicial
+     JOIN alternativas af ON af.questao_id = t.questao_id AND af.letra = t.escolha_final
+     LEFT JOIN avaliacoes av ON av.tentativa_id = t.id
+     WHERE t.codigo_hash = ? AND q.modulo_id = ? AND q.versao = ?
+     ORDER BY q.ordem ASC`
+  ).bind(sessao.hash, m.id, m.versao).all();
+
+  const todasAvaliadas = results.length > 0 && results.every((r) => r.nota !== null && ['publicada', 'validada'].includes(r.situacao));
+  if (!todasAvaliadas) {
+    return resposta(200, {
+      liberado: false,
+      titulo: m.titulo,
+      protocolo: ses.protocolo,
+      mensagem: 'Suas justificativas ainda estão na fila de correção ou em revisão docente. Volte em breve.',
+    });
+  }
+
+  const notaModulo = Math.round((results.reduce((acc, r) => acc + Number(r.nota), 0) / results.length) * 10) / 10;
+  const itens = results.map((r) => {
+    let trajetoria = 'Decisão mantida';
+    if (r.valor_inicial === 100 && r.valor_final === 100) trajetoria = 'Acerto direto (manteve sob confronto)';
+    else if (r.valor_inicial < 100 && r.valor_final > r.valor_inicial) trajetoria = 'Aprendizagem mediada (aprimorou após confronto)';
+    else if (r.valor_inicial === 100 && r.valor_final < 100) trajetoria = 'Recuo sob pressão (alterou acerto inicial)';
+
+    const refData = r.validado_em || r.publicado_em;
+    const podeContestar = Boolean(refData) && !r.contestacao && (agora - Date.parse(refData) <= JANELA_CONTESTACAO_MS);
+    let pontosEscolha = null;
+    let pontosJustificativa = null;
+    let criterios = [];
+    const baseJson = r.niveis_validados || r.niveis_sugeridos;
+    if (baseJson) {
+      try {
+        const parsed = JSON.parse(baseJson);
+        const mapaCrits = parsed?.criterios || parsed;
+        if (mapaCrits && typeof mapaCrits === 'object') {
+          let somaJ = 0;
+          criterios = CRITERIOS_RUBRICA.map((c) => {
+            const raw = mapaCrits[c.chave];
+            const nivel = typeof raw === 'number' ? raw : Number(raw?.nivel ?? 0);
+            const trecho = typeof raw === 'object' && raw?.trecho ? String(raw.trecho) : '';
+            const ptsBruto = (nivel / 3) * c.max_pontos;
+            somaJ += ptsBruto;
+            return {
+              chave: c.chave,
+              rotulo: c.rotulo,
+              nivel,
+              max_pontos: c.max_pontos,
+              pontos: Math.round(ptsBruto * 10) / 10,
+              trecho,
+            };
+          });
+          pontosEscolha = Math.round(((Number(r.valor_final) / 100) * 40) * 10) / 10;
+          pontosJustificativa = Math.round(somaJ * 10) / 10;
+        }
+      } catch { /* mantém apenas a nota total se JSON legado */ }
+    }
+    return {
+      tentativa_id: r.tentativa_id,
+      nota: r.nota,
+      trajetoria,
+      revisado_docente: Boolean(r.validado_em),
+      pontos_escolha: pontosEscolha,
+      pontos_justificativa: pontosJustificativa,
+      criterios,
+      contestacao: r.contestacao,
+      pode_contestar: podeContestar,
+    };
+  });
+
+  return resposta(200, { liberado: true, titulo: m.titulo, protocolo: ses.protocolo, nota_modulo: notaModulo, itens });
+}
+
+async function contestarAvaliacao(request, db, sessao, tentativaId) {
+  let b;
+  try { b = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
+  const txt = String(b?.contestacao ?? '').trim();
+  if (txt.length < 20 || txt.length > 1000) return resposta(400, { erro: 'A contestação deve ter entre 20 e 1.000 caracteres.' });
+
+  const reg = await db.prepare(
+    `SELECT av.tentativa_id, av.publicado_em, av.validado_em, av.contestacao, t.situacao
+     FROM avaliacoes av JOIN tentativas t ON t.id = av.tentativa_id
+     WHERE av.tentativa_id = ? AND t.codigo_hash = ?`
+  ).bind(tentativaId, sessao.hash).first();
+
+  if (!reg || !['publicada', 'validada'].includes(reg.situacao)) return resposta(404, { erro: 'Avaliação não disponível para contestação.' });
+  if (reg.contestacao) return resposta(409, { erro: 'Contestação já registrada.' });
+  const refData = reg.validado_em || reg.publicado_em;
+  if (!refData || Date.now() - Date.parse(refData) > JANELA_CONTESTACAO_MS) {
+    return resposta(403, { erro: 'Prazo de 7 dias para contestação encerrado.' });
+  }
+
+  await db.prepare(
+    `UPDATE avaliacoes SET contestacao = ?, contestado_em = ?, flag_revisao = 1, motivo_flag = 'contestacao_aluno'
+     WHERE tentativa_id = ?`
+  ).bind(txt, new Date().toISOString(), tentativaId).run();
+
+  return resposta(200, { ok: true, mensagem: 'Contestação registrada para revisão do docente.' });
+}
+
+async function statusFila(db) {
+  const { results: porSit } = await db.prepare(
+    'SELECT situacao, COUNT(*) AS total FROM tentativas GROUP BY situacao'
+  ).all();
+  const excecoes = await db.prepare(
+    'SELECT COUNT(*) AS total FROM avaliacoes WHERE flag_revisao = 1'
+  ).first();
+  const contestacoes = await db.prepare(
+    'SELECT COUNT(*) AS total FROM avaliacoes WHERE contestacao IS NOT NULL AND validado_em IS NULL'
+  ).first();
+  const dia = new Date().toISOString().slice(0, 10);
+  const uso = await db.prepare(
+    'SELECT chamadas, neurons_estimados FROM uso_diario_ia WHERE dia = ?'
+  ).bind(dia).first();
+  const mapaSit = {};
+  for (const r of porSit) mapaSit[r.situacao] = r.total;
+  return resposta(200, {
+    situacoes: mapaSit,
+    excecoes_sinalizadas: excecoes?.total ?? 0,
+    contestacoes_abertas: contestacoes?.total ?? 0,
+    uso_ia_hoje: { dia, chamadas: uso?.chamadas ?? 0, neurons_estimados: uso?.neurons_estimados ?? 0 },
+  });
+}

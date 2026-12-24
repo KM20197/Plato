@@ -1,0 +1,24 @@
+{
+  "title": "Platão — Tutor Socrático de Decisões em Administração",
+  "description": "Aplicação web leve (PWA) construída em Cloudflare Workers, D1 e Workers AI para ensino de tomada de decisão em Administração de Empresas. Implementa casos em módulos de 5 questões com 2 a 4 alternativas, confronto socrático obrigatório, avaliação híbrida 40/60 com rubrica estruturada em fila assíncrona, painel docente pseudonimizado (LGPD) e exportação local compatível com Google Sheets e Google Classroom.",
+  "upload_type": "software",
+  "access_right": "open",
+  "license": "MIT",
+  "version": "1.0.0",
+  "language": "por",
+  "creators": [
+    {
+      "name": "rcmello"
+    }
+  ],
+  "keywords": [
+    "educação superior",
+    "administração",
+    "tutor socrático",
+    "inteligência artificial na educação",
+    "tomada de decisão",
+    "Cloudflare Workers",
+    "avaliação por rubrica",
+    "LGPD"
+  ]
+}

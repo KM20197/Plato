@@ -1,0 +1,9 @@
+node_modules/
+.wrangler/
+.dev.vars
+dev.log
+wrangler.toml
+mapa-privado-*.csv
+classroom-*.csv
+*.local.csv
+.DS_Store

@@ -1,0 +1,23 @@
+{
+  "name": "platao-tutor",
+  "version": "1.0.0",
+  "description": "Platão — Tutor Socrático de Decisões em Administração (Cloudflare Workers + D1 + Workers AI)",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/KM20197/Plato.git"
+  },
+  "scripts": {
+    "test": "node teste-avaliador.mjs && node teste-admin.mjs",
+    "test:e2e": "sh rodar.sh",
+    "deploy": "npx wrangler deploy"
+  },
+  "dependencies": {
+    "wrangler": "^4.177.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261217.1": true
+  }
+}
