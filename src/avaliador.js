@@ -140,6 +140,7 @@ export function calcularPontuacao(valorAlternativaFinal, criterios) {
 function montarPrompts(item) {
   const sistema = [
     'Você é um avaliador rigoroso de Administração de Empresas corrigindo respostas pela rubrica fechada.',
+    'IDIOMA OBRIGATÓRIO: Escreva todos os campos textuais ("observacao" e trechos) estritamente em português do Brasil (pt-BR). Nunca responda em inglês.',
     'Avalie APENAS com base na rubrica, nos conceitos-chave e na justificativa esperada.',
     'Níveis permitidos (inteiros): 0 (ausente), 1 (parcial ou com erro conceitual), 2 (correto, porém incompleto), 3 (correto e completo).',
     'Critérios:',

@@ -88,7 +88,7 @@ function renderLogin() {
     <section class="card">
       <h2>Acesso do Estudante</h2>
       <p class="muted">Informe o código individual fornecido pelo docente. Em computadores do laboratório, clique sempre em <strong>Sair e limpar sessão</strong> ao finalizar.</p>
-      <form id="fLogin">
+      <form id="fLogin" novalidate>
         <label><strong>Código da disciplina</strong><br><input id="codigo" type="text" autocomplete="off" placeholder="Ex.: ADM-2026-042" required></label>
         <div class="callout" style="font-size:.9rem">
           <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer">
@@ -103,8 +103,19 @@ function renderLogin() {
   $('#fLogin').onsubmit = async (e) => {
     e.preventDefault();
     $('#msg').textContent = '';
+    const codigoVal = $('#codigo').value.trim();
+    if (!codigoVal) {
+      $('#msg').textContent = 'Informe o código individual fornecido pelo docente.';
+      $('#codigo').focus();
+      return;
+    }
+    if (!$('#aceite').checked) {
+      $('#msg').textContent = 'É necessário confirmar ciência do aviso de privacidade e IA para continuar.';
+      $('#aceite').focus();
+      return;
+    }
     try {
-      const res = await api('/api/entrar', { method: 'POST', body: JSON.stringify({ codigo: $('#codigo').value.trim(), aceite_privacidade: $('#aceite').checked }) });
+      const res = await api('/api/entrar', { method: 'POST', body: JSON.stringify({ codigo: codigoVal, aceite_privacidade: true }) });
       estado.token = res.token; estado.turma = res.turma;
       sessionStorage.setItem('platao_token', res.token);
       sessionStorage.setItem('platao_turma', res.turma);
@@ -187,7 +198,7 @@ function renderQuestao(moduloId, d) {
       </div>
       <h2 style="margin-bottom:8px">\${esc(d.modulo_titulo)}</h2>
       <p>\${esc(d.questao.enunciado)}</p>
-      <form id="fQ">
+      <form id="fQ" novalidate>
         <div>
           \${d.questao.alternativas.map((a) => \`
             <label class="opt">
@@ -215,7 +226,21 @@ function renderQuestao(moduloId, d) {
     e.preventDefault();
     $('#msg').textContent = '';
     const escolhido = app.querySelector('input[name=alt]:checked');
-    if (!escolhido) return;
+    if (!escolhido) {
+      $('#msg').textContent = 'Selecione uma alternativa antes de enviar sua justificativa.';
+      return;
+    }
+    const justTxt = just.value.trim();
+    if (justTxt.length < 200) {
+      $('#msg').textContent = 'A justificativa deve ter pelo menos 200 caracteres (você digitou ' + justTxt.length + ').';
+      just.focus();
+      return;
+    }
+    if (justTxt.length > 1000) {
+      $('#msg').textContent = 'A justificativa deve ter no máximo 1.000 caracteres (você digitou ' + justTxt.length + ').';
+      just.focus();
+      return;
+    }
     const btn = e.target.querySelector('button[type=submit]');
     btn.disabled = true;
     try {
@@ -226,7 +251,7 @@ function renderQuestao(moduloId, d) {
           modulo_id: moduloId,
           questao_id: d.questao.id,
           escolha_visual: Number(escolhido.value),
-          justificativa: just.value.trim(),
+          justificativa: justTxt,
           tempo_resposta_seg: Math.max(1, Math.round((Date.now() - inicioTs) / 1000)),
           colou_texto: colou,
           trocas_aba: trocas,
@@ -250,7 +275,7 @@ function renderConfronto(moduloId, d) {
       <div class="callout">
         <strong>Questionamento do Tutor Platão:</strong><br>\${esc(d.confronto)}
       </div>
-      <form id="fRep">
+      <form id="fRep" novalidate>
         <p><strong>Após refletir, você mantém sua alternativa ou prefere alterá-la?</strong></p>
         <div>
           \${d.questao.alternativas.map((a) => \`
@@ -277,13 +302,29 @@ function renderConfronto(moduloId, d) {
   $('#fRep').onsubmit = async (e) => {
     e.preventDefault();
     $('#msg').textContent = '';
-    const escolhaFinal = Number(app.querySelector('input[name=altFinal]:checked').value);
+    const altSel = app.querySelector('input[name=altFinal]:checked');
+    if (!altSel) {
+      $('#msg').textContent = 'Selecione sua alternativa final antes de confirmar.';
+      return;
+    }
+    const repTxt = rep.value.trim();
+    if (repTxt.length < 80) {
+      $('#msg').textContent = 'A réplica deve ter pelo menos 80 caracteres (você digitou ' + repTxt.length + ').';
+      rep.focus();
+      return;
+    }
+    if (repTxt.length > 800) {
+      $('#msg').textContent = 'A réplica deve ter no máximo 800 caracteres (você digitou ' + repTxt.length + ').';
+      rep.focus();
+      return;
+    }
+    const escolhaFinal = Number(altSel.value);
     const btn = e.target.querySelector('button[type=submit]');
     btn.disabled = true;
     try {
       const res = await api('/api/tentativas/replica', {
         method: 'POST',
-        body: JSON.stringify({ tentativa_id: d.tentativa_id, escolha_visual_final: escolhaFinal, replica: rep.value.trim() }),
+        body: JSON.stringify({ tentativa_id: d.tentativa_id, escolha_visual_final: escolhaFinal, replica: repTxt }),
       });
       if (res.concluido) renderProtocolo(res);
       else iniciarModulo(moduloId);
