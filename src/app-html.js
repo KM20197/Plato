@@ -100,7 +100,7 @@ function renderLogin() {
         <div class="callout" style="font-size:.9rem">
           <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer">
             <input id="aceite" type="checkbox" style="margin-top:4px">
-            <span>Estou ciente de que este sistema utiliza código pseudonimizado (LGPD — sem armazenar nome, e-mail ou matrícula no servidor), que não devo escrever dados pessoais nas justificativas e que minhas respostas serão pré-avaliadas por IA com direito de contestação em 7 dias.</span>
+            <span>Estou ciente de que este sistema utiliza código individual protegido por hash SHA-256 (LGPD — nenhum identificador pessoal é enviado aos modelos de IA), que não devo escrever dados pessoais nas justificativas e que minhas respostas serão pré-avaliadas por IA com feedback formativo imediato e direito de contestação em 7 dias.</span>
           </label>
         </div>
         <button type="submit">Entrar</button>

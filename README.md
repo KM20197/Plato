@@ -7,16 +7,20 @@ Aplicação web responsiva (PWA leve) para o ensino superior de Administração 
 
 ## Principais recursos
 - **Módulos configuráveis:** 5 questões por módulo (compatível com 8 módulos ou quantos forem publicados via Planilha Google), com **2 a 4 alternativas** (`A` a `D`) por questão e embaralhamento determinístico por estudante.
-- **Confronto socrático obrigatório:** após a escolha inicial e a justificativa (200 a 1.000 caracteres), o tutor desafia o argumento do estudante (mesmo quando acerta) antes da réplica (80 a 800 caracteres) e da escolha final.
-- **Avaliação híbrida 40/60 (escala 0 a 100):** 40 pontos determinísticos pela escolha final + 60 pontos por rubrica analítica em 4 critérios (`conceitos`, `dados`, `comparacao`, `confronto`), processados em fila assíncrona via Cron (`*/10 * * * *`) com controle diário de cota e fallback seguro.
-- **Painel do Docente (`/admin`):** indicadores de trajetória decisória (acerto direto, aprendizagem mediada e recuo sob pressão), fila de revisão de exceções e contestações, gerador de códigos pseudonimizados (SHA-256 no navegador), exportação CSV (UTF-8 com BOM) com cruzamento local para **Google Classroom** (escala 0–100 ou 0–10) e limpeza segura entre semestres.
-- **Privacidade por padrão (LGPD):** nomes e e-mails de estudantes nunca são enviados ao servidor Cloudflare.
+- **Confronto socrático obrigatório:** após a escolha inicial e a justificativa (200 a 1.000 caracteres), o tutor desafia o argumento do estudante (mesmo quando acerta) antes da réplica (3 a 800 caracteres) e da escolha final.
+- **Avaliação híbrida 40/60 (escala 0 a 100):** 40 pontos determinísticos pela escolha final + 60 pontos por rubrica analítica em 4 critérios (`conceitos`, `dados`, `comparacao`, `confronto`), com disparo imediato via `ctx.waitUntil` e fila assíncrona via Cron (`*/10 * * * *`) como rede de segurança.
+- **Feedback formativo imediato sem vazar gabarito:** exibe nota e feedback formativo (2 a 4 frases) ao concluir o módulo, liberando o gabarito comentado somente após `fecha_em`.
+- **Painel do Docente (`/admin`):** indicadores de trajetória decisória (acerto direto, aprendizagem mediada e recuo sob pressão), tabela agrupada de exceções e contestações com validação em lote e reprocessamento via IA, cadastro de turmas com Nome/E-mail/Código e exportação única pronta para **Google Classroom** (escala 0–100 ou 0–10), além de amostra de calibração às cegas.
+- **Privacidade e LGPD:** códigos de acesso armazenados com hash SHA-256; nome e e-mail (Opção B) ficam protegidos pelo Cloudflare Access em `/admin` e `/api/admin/*`, e **nenhum identificador pessoal é enviado aos modelos de IA**.
 
 ## Estrutura do repositório
 ```text
 ├── schema.sql                    # Esquema do banco Cloudflare D1 (SQLite)
 ├── migracao-v2-para-etapa3.sql   # Migração incremental de versões anteriores
+├── migracao-etapa5.sql           # Migração (feedback_formativo + nome/e-mail em codigos)
 ├── wrangler.example.toml         # Modelo de configuração do Worker (copie para wrangler.toml)
+├── scripts/
+│   └── calcular-kappa.mjs        # Cálculo do Kappa ponderado quadrático de Cohen (Etapa 5)
 ├── sheets/
 │   └── Publicar.gs               # Script do Google Sheets para autoria e publicação de módulos
 ├── src/
