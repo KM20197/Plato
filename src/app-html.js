@@ -96,10 +96,10 @@ function renderLogin() {
       <h2>Acesso do Estudante</h2>
       <p class="muted">Informe o código individual fornecido pelo docente. Em computadores do laboratório, clique sempre em <strong>Sair e limpar sessão</strong> ao finalizar.</p>
       <form id="fLogin" novalidate>
-        <label><strong>Código da disciplina</strong><br><input id="codigo" type="text" autocomplete="off" placeholder="Ex.: ADM-2026-042" required></label>
+        <label><strong>Código da disciplina</strong><br><input id="codigo" type="text" autocomplete="off" placeholder="Ex.: ADM-2026-042"></label>
         <div class="callout" style="font-size:.9rem">
           <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer">
-            <input id="aceite" type="checkbox" required style="margin-top:4px">
+            <input id="aceite" type="checkbox" style="margin-top:4px">
             <span>Estou ciente de que este sistema utiliza código pseudonimizado (LGPD — sem armazenar nome, e-mail ou matrícula no servidor), que não devo escrever dados pessoais nas justificativas e que minhas respostas serão pré-avaliadas por IA com direito de contestação em 7 dias.</span>
           </label>
         </div>
@@ -209,13 +209,13 @@ function renderQuestao(moduloId, d) {
         <div>
           \${d.questao.alternativas.map((a) => \`
             <label class="opt">
-              <input type="radio" name="alt" value="\${a.indice_visual}" required>
+              <input type="radio" name="alt" value="\${a.indice_visual}">
               <span><strong>\${a.rotulo})</strong> \${esc(a.texto)}</span>
             </label>\`).join('')}
         </div>
         <label style="display:block;margin-top:12px">
           <strong>Justificativa da escolha (200 a 1.000 caracteres)</strong>
-          <textarea id="just" minlength="200" maxlength="1000" required placeholder="Explique sua decisão relacionando os conceitos da disciplina e os dados concretos do caso..."></textarea>
+          <textarea id="just" maxlength="1000" placeholder="Explique sua decisão relacionando os conceitos da disciplina e os dados concretos do caso..."></textarea>
         </label>
         <div class="row" style="margin-top:6px">
           <span id="cont" class="muted">0 / 1000 caracteres (mínimo 200)</span>
@@ -286,7 +286,7 @@ function renderConfronto(moduloId, d) {
         <div>
           \${d.questao.alternativas.map((a) => \`
             <label class="opt">
-              <input type="radio" name="altFinal" value="\${a.indice_visual}" \${a.indice_visual === d.escolha_visual_inicial ? 'checked' : ''} required>
+              <input type="radio" name="altFinal" value="\${a.indice_visual}" \${a.indice_visual === d.escolha_visual_inicial ? 'checked' : ''}>
               <span><strong>\${a.rotulo})</strong> \${esc(a.texto)} \${a.indice_visual === d.escolha_visual_inicial ? '<em class="muted">(sua escolha inicial)</em>' : ''}</span>
             </label>\`).join('')}
         </div>
@@ -295,7 +295,7 @@ function renderConfronto(moduloId, d) {
         </div>
         <label style="display:block;margin-top:12px">
           <strong>Réplica ao confronto (3 a 800 caracteres)</strong>
-          <textarea id="rep" minlength="3" maxlength="800" required placeholder="Responda ao questionamento do tutor (ex.: sim/não, defendendo sua decisão ou explicando por que mudou)..."></textarea>
+          <textarea id="rep" maxlength="800" placeholder="Responda ao questionamento do tutor (ex.: sim/não, defendendo sua decisão ou explicando por que mudou)..."></textarea>
         </label>
         <div class="row" style="margin-top:6px">
           <span id="contR" class="muted">0 / 800 caracteres (mínimo 3)</span>
@@ -424,7 +424,7 @@ function renderResultadoHtml(moduloId, r) {
           </div>\` : ''}
         \${it.contestacao ? '<p class="muted" style="margin-top:8px"><em>Contestação registrada: ' + esc(it.contestacao) + '</em></p>' : (it.pode_contestar ? \`
           <details style="margin-top:8px"><summary style="cursor:pointer;color:var(--primary);font-weight:600">Contestar esta avaliação (prazo de 7 dias)</summary>
-            <textarea data-ct="\${esc(it.tentativa_id)}" minlength="20" maxlength="1000" placeholder="Indique qual critério da rubrica você contesta e o trecho da sua resposta (20 a 1.000 caracteres)..."></textarea>
+            <textarea data-ct="\${esc(it.tentativa_id)}" maxlength="1000" placeholder="Indique qual critério da rubrica você contesta e o trecho da sua resposta (20 a 1.000 caracteres)..."></textarea>
             <div class="err" data-ct-err="\${esc(it.tentativa_id)}"></div>
             <button data-enviar-ct="\${esc(it.tentativa_id)}" type="button" style="margin-top:6px">Enviar contestação</button>
           </details>\` : '')}
