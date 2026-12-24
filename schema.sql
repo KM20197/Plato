@@ -36,6 +36,9 @@ CREATE TABLE IF NOT EXISTS alternativas (
 CREATE TABLE IF NOT EXISTS codigos (
   hash TEXT PRIMARY KEY,
   turma TEXT NOT NULL,
+  codigo_exibicao TEXT,
+  nome_aluno TEXT,
+  email_aluno TEXT,
   criado_em TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -81,7 +84,8 @@ CREATE TABLE IF NOT EXISTS avaliacoes (
   validado_em TEXT,
   contestacao TEXT,
   contestado_em TEXT,
-  tentativas_ia INTEGER NOT NULL DEFAULT 0
+  tentativas_ia INTEGER NOT NULL DEFAULT 0,
+  feedback_formativo TEXT
 );
 
 CREATE TABLE IF NOT EXISTS uso_diario_ia (

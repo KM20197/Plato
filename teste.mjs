@@ -66,9 +66,15 @@ checar('bloqueia mais de 55 códigos na mesma turma', r56.status === 400);
 
 const rCod = await fetch(`${BASE}/api/admin/codigos`, {
   method: 'POST', headers: ADMIN,
-  body: JSON.stringify({ turma: 'Gestão 2026A', codigos: ['ALUNO-001', 'ALUNO-002'] }),
+  body: JSON.stringify({
+    turma: 'Gestão 2026A',
+    alunos: [
+      { codigo: 'ALUNO-001', nome_aluno: 'Ana Silva', email_aluno: 'ana@ufba.br' },
+      { codigo: 'ALUNO-002', nome_aluno: 'Bruno Lima', email_aluno: 'bruno@ufba.br' },
+    ],
+  }),
 });
-checar('cadastrar códigos válidos', rCod.status === 201);
+checar('cadastrar códigos válidos com nome e e-mail', rCod.status === 201);
 
 const rLogin = await fetch(`${BASE}/api/entrar`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -99,11 +105,20 @@ for (let i = 0; i < 5; i++) {
     body: JSON.stringify({ modulo_id: 'financeira-1', questao_id: cur.questao.id, escolha_visual: 0, justificativa: justOk, tempo_resposta_seg: 95, colou_texto: 0, trocas_aba: 0 }),
   });
   const dT = await rT.json();
-  if (i === 0) primeiraTentativaId = dT.tentativa_id;
-  await fetch(`${BASE}/api/tentativas/replica`, {
+  if (i === 0) {
+    primeiraTentativaId = dT.tentativa_id;
+    const rCurta = await fetch(`${BASE}/api/tentativas/replica`, {
+      method: 'POST', headers: ALUNO,
+      body: JSON.stringify({ tentativa_id: dT.tentativa_id, escolha_visual_final: 1, replica: 'ok' }),
+    });
+    checar('rejeita réplica com menos de 3 caracteres', rCurta.status === 400);
+  }
+  const repEnvio = i === 0 ? 'sim' : repOk;
+  const rRep = await fetch(`${BASE}/api/tentativas/replica`, {
     method: 'POST', headers: ALUNO,
-    body: JSON.stringify({ tentativa_id: dT.tentativa_id, escolha_visual_final: 1, replica: repOk }),
+    body: JSON.stringify({ tentativa_id: dT.tentativa_id, escolha_visual_final: 1, replica: repEnvio }),
   });
+  if (i === 0) checar('aceita réplica curta com 3 caracteres ("sim")', rRep.status === 200);
 }
 
 const agora = new Date().toISOString();
@@ -118,7 +133,7 @@ const niveisJson = JSON.stringify({
 }).replace(/'/g, "''");
 
 const sqlTmp = path.resolve('.tmp-teste.sql');
-writeFileSync(sqlTmp, `UPDATE tentativas SET situacao='publicada' WHERE id!='${primeiraTentativaId}'; UPDATE tentativas SET situacao='sugerida' WHERE id='${primeiraTentativaId}'; INSERT INTO avaliacoes(tentativa_id,modelo,niveis_sugeridos,nota,flag_revisao,motivo_flag,publicado_em,tentativas_ia) SELECT id,'@cf/google/gemma-4-26b-a4b-it','${niveisJson}',63.3,CASE WHEN id='${primeiraTentativaId}' THEN 1 ELSE 0 END,CASE WHEN id='${primeiraTentativaId}' THEN 'trecho_nao_encontrado' ELSE NULL END,'${agora}',1 FROM tentativas;`, 'utf8');
+writeFileSync(sqlTmp, `UPDATE tentativas SET situacao='publicada' WHERE id!='${primeiraTentativaId}'; UPDATE tentativas SET situacao='sugerida' WHERE id='${primeiraTentativaId}'; INSERT OR REPLACE INTO avaliacoes(tentativa_id,modelo,niveis_sugeridos,nota,flag_revisao,motivo_flag,publicado_em,tentativas_ia,feedback_formativo) SELECT id,'@cf/google/gemma-4-26b-a4b-it','${niveisJson}',63.3,CASE WHEN id='${primeiraTentativaId}' THEN 1 ELSE 0 END,CASE WHEN id='${primeiraTentativaId}' THEN 'trecho_nao_encontrado' ELSE NULL END,'${agora}',1,'Bom uso de VPL; aprofunde o risco de caixa.' FROM tentativas;`, 'utf8');
 const wranglerBin = process.platform === 'win32' ? '.\\node_modules\\.bin\\wrangler.cmd' : 'npx';
 const wranglerArgs = process.platform === 'win32'
   ? ['d1', 'execute', 'tutor', '--local', '--file', sqlTmp]
@@ -145,6 +160,13 @@ const rVal = await fetch(`${BASE}/api/admin/avaliacoes/${primeiraTentativaId}/va
 });
 const dVal = await rVal.json();
 checar('validação docente recalcula nota 40/60 e limpa exceção', rVal.status === 200 && typeof dVal.nota === 'number');
+
+const rResAntes = await (await fetch(`${BASE}/api/modulos/financeira-1/resultado`, { headers: ALUNO })).json();
+checar('libera nota e feedback formativo imediatamente sem vazar gabarito antes de fecha_em', rResAntes.liberado === true && rResAntes.gabarito_liberado === false && rResAntes.itens[0].feedback_formativo.includes('VPL') && rResAntes.itens[0].gabarito === undefined);
+
+const rCsvCls = await fetch(`${BASE}/api/admin/exportar/notas?formato=classroom&modulo_id=financeira-1&escala=10`, { headers: ADMIN });
+const csvClsText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(new Uint8Array(await rCsvCls.arrayBuffer()));
+checar('CSV unificado Google Classroom inclui Nome, E-mail e Código', rCsvCls.status === 200 && csvClsText.includes('Nome,E-mail,Código') && csvClsText.includes('Ana Silva,ana@ufba.br,ALUNO-001'));
 
 const rCsvMod = await fetch(`${BASE}/api/admin/exportar/notas?formato=modulo&modulo_id=financeira-1`, { headers: ADMIN });
 const csvBytes = new Uint8Array(await rCsvMod.arrayBuffer());

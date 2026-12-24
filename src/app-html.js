@@ -3,8 +3,8 @@ export const MANIFEST_JSON = JSON.stringify({
   short_name: 'Platão',
   start_url: '/',
   display: 'standalone',
-  background_color: '#f4f6f9',
-  theme_color: '#1b365d',
+  background_color: '#eaf4ee',
+  theme_color: '#1f6f54',
 });
 
 export const APP_HTML = `<!doctype html>
@@ -12,36 +12,43 @@ export const APP_HTML = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#1b365d">
+<meta name="theme-color" content="#1f6f54">
 <link rel="manifest" href="/manifest.webmanifest">
 <title>Platão — Tutor de Decisões</title>
 <style>
-  :root { --navy:#1b365d; --teal:#2a6f7b; --bg:#f4f6f9; --card:#fff; --txt:#1f2933; --muted:#5c6670; --bd:#d5dce4; --warn:#9a5b13; --err:#b42318; --ok:#157347; }
+  :root { --primary:#1f6f54; --primary-dark:#17553f; --bg:#eaf4ee; --card:#ffffff; --txt:#162b22; --muted:#486357; --bd:#cfe3d7; --soft:#e3f1e9; --warn:#9a5b13; --err:#b42318; --ok:#157347; }
   * { box-sizing:border-box; }
   body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--txt); line-height:1.5; }
-  header { background:var(--navy); color:#fff; padding:14px 18px; display:flex; justify-content:space-between; align-items:center; gap:12px; }
+  header { background:var(--primary); color:#fff; padding:14px 18px; display:flex; justify-content:space-between; align-items:center; gap:12px; box-shadow:0 2px 6px rgba(22,43,34,.08); }
   header h1 { margin:0; font-size:1.1rem; }
   main { max-width:740px; margin:20px auto; padding:0 14px 48px; }
-  .card { background:var(--card); border:1px solid var(--bd); border-radius:12px; padding:20px; margin-bottom:16px; box-shadow:0 2px 6px rgba(15,23,42,.04); }
+  .card { background:var(--card); border:1px solid var(--bd); border-radius:12px; padding:20px; margin-bottom:16px; box-shadow:0 2px 8px rgba(22,43,34,.05); }
   .muted { color:var(--muted); font-size:.92rem; }
-  .badge { display:inline-block; padding:3px 9px; border-radius:999px; font-size:.8rem; font-weight:600; background:#e8eef5; color:var(--navy); }
-  .badge.ok { background:#dff5e9; color:var(--ok); }
+  .badge { display:inline-block; padding:3px 9px; border-radius:999px; font-size:.8rem; font-weight:600; background:var(--soft); color:var(--primary); }
+  .badge.ok { background:#d4f0df; color:var(--ok); }
   .badge.warn { background:#fef3dc; color:var(--warn); }
-  label.opt { display:flex; gap:10px; align-items:flex-start; border:1.5px solid var(--bd); border-radius:10px; padding:12px; margin:8px 0; cursor:pointer; }
-  label.opt:has(input:checked) { border-color:var(--teal); background:#edf4f6; }
-  input[type=text], textarea { width:100%; padding:11px 12px; border:1.5px solid var(--bd); border-radius:8px; font:inherit; }
+  label.opt { display:flex; gap:10px; align-items:flex-start; border:1.5px solid var(--bd); border-radius:10px; padding:12px; margin:8px 0; cursor:pointer; background:#fff; transition:border-color .15s, background .15s; }
+  label.opt:has(input:checked) { border-color:var(--primary); background:var(--soft); }
+  input[type=text], textarea { width:100%; padding:11px 12px; border:1.5px solid var(--bd); border-radius:8px; font:inherit; color:var(--txt); background:#fff; }
+  input[type=text]:focus, textarea:focus { outline:none; border-color:var(--primary); }
   textarea { min-height:120px; resize:vertical; }
-  button { background:var(--navy); color:#fff; border:0; border-radius:8px; padding:11px 16px; font:inherit; font-weight:600; cursor:pointer; }
-  button.sec { background:#fff; color:var(--navy); border:1.5px solid var(--navy); }
+  button { background:var(--primary); color:#fff; border:0; border-radius:8px; padding:11px 16px; font:inherit; font-weight:600; cursor:pointer; }
+  button:hover { background:var(--primary-dark); }
+  button.sec { background:#fff; color:var(--primary); border:1.5px solid var(--primary); }
+  button.sec:hover { background:var(--soft); }
+  header button.sec { background:transparent; color:#fff; border-color:#fff; }
+  header button.sec:hover { background:rgba(255,255,255,.14); }
   button:disabled { opacity:.5; cursor:not-allowed; }
   .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; justify-content:space-between; }
-  .callout { background:#edf4f6; border-left:4px solid var(--teal); padding:12px 14px; border-radius:6px; margin:12px 0; }
+  .callout { background:var(--soft); border-left:4px solid var(--primary); padding:12px 14px; border-radius:6px; margin:12px 0; }
+  .callout.gabarito { background:#fff; border:1px solid var(--bd); border-left:4px solid var(--ok); }
+  .feedback-box { background:#f4faf6; border:1px solid var(--bd); border-radius:8px; padding:10px 12px; margin:8px 0; font-size:.92rem; }
   .rubrica { width:100%; border-collapse:collapse; margin-top:8px; font-size:.88rem; }
   .rubrica th, .rubrica td { border-top:1px solid var(--bd); padding:6px 4px; text-align:left; vertical-align:top; }
-  .rubrica th { color:var(--navy); font-weight:600; }
+  .rubrica th { color:var(--primary); font-weight:600; }
   .quote { font-style:italic; color:var(--muted); display:block; margin-top:2px; font-size:.83rem; }
   .err { color:var(--err); font-weight:600; margin-top:8px; }
-  .proto { font-family:ui-monospace,monospace; font-size:1.25rem; letter-spacing:1px; background:#f0f4f8; padding:10px 14px; border-radius:8px; display:inline-block; }
+  .proto { font-family:ui-monospace,monospace; font-size:1.25rem; letter-spacing:1px; background:var(--soft); color:var(--primary-dark); padding:10px 14px; border-radius:8px; display:inline-block; border:1px solid var(--bd); }
   .hide { display:none; }
   @media (max-width:520px) { .card { padding:15px; } button { width:100%; } header button { width:auto; padding:7px 10px; font-size:.85rem; } }
 </style>
@@ -272,11 +279,10 @@ function renderConfronto(moduloId, d) {
         <span class="badge">Confronto Socrático · Questão \${d.indice} de \${d.total}</span>
         <span id="timer" class="badge warn"></span>
       </div>
-      <div class="callout">
-        <strong>Questionamento do Tutor Platão:</strong><br>\${esc(d.confronto)}
-      </div>
+      <h2 style="margin-bottom:8px">\${esc(d.modulo_titulo)}</h2>
+      <p>\${esc(d.questao.enunciado)}</p>
       <form id="fRep" novalidate>
-        <p><strong>Após refletir, você mantém sua alternativa ou prefere alterá-la?</strong></p>
+        <p><strong>Sua decisão final: após refletir, você mantém sua alternativa ou prefere alterá-la?</strong></p>
         <div>
           \${d.questao.alternativas.map((a) => \`
             <label class="opt">
@@ -284,12 +290,15 @@ function renderConfronto(moduloId, d) {
               <span><strong>\${a.rotulo})</strong> \${esc(a.texto)} \${a.indice_visual === d.escolha_visual_inicial ? '<em class="muted">(sua escolha inicial)</em>' : ''}</span>
             </label>\`).join('')}
         </div>
+        <div class="callout">
+          <strong>Questionamento do Platão:</strong><br>\${esc(d.confronto)}
+        </div>
         <label style="display:block;margin-top:12px">
-          <strong>Réplica ao confronto (80 a 800 caracteres)</strong>
-          <textarea id="rep" minlength="80" maxlength="800" required placeholder="Responda diretamente ao questionamento do tutor, defendendo sua decisão ou explicando por que mudou..."></textarea>
+          <strong>Réplica ao confronto (3 a 800 caracteres)</strong>
+          <textarea id="rep" minlength="3" maxlength="800" required placeholder="Responda ao questionamento do tutor (ex.: sim/não, defendendo sua decisão ou explicando por que mudou)..."></textarea>
         </label>
         <div class="row" style="margin-top:6px">
-          <span id="contR" class="muted">0 / 800 caracteres (mínimo 80)</span>
+          <span id="contR" class="muted">0 / 800 caracteres (mínimo 3)</span>
           <button type="submit">Confirmar decisão final</button>
         </div>
         <div id="msg" class="err"></div>
@@ -297,7 +306,7 @@ function renderConfronto(moduloId, d) {
     </section>\`;
   iniciarCronometro(d.expira_em);
   const rep = $('#rep');
-  rep.addEventListener('input', () => { $('#contR').textContent = rep.value.trim().length + ' / 800 caracteres (mínimo 80)'; });
+  rep.addEventListener('input', () => { $('#contR').textContent = rep.value.trim().length + ' / 800 caracteres (mínimo 3)'; });
 
   $('#fRep').onsubmit = async (e) => {
     e.preventDefault();
@@ -308,8 +317,8 @@ function renderConfronto(moduloId, d) {
       return;
     }
     const repTxt = rep.value.trim();
-    if (repTxt.length < 80) {
-      $('#msg').textContent = 'A réplica deve ter pelo menos 80 caracteres (você digitou ' + repTxt.length + ').';
+    if (repTxt.length < 3) {
+      $('#msg').textContent = 'A réplica deve ter pelo menos 3 caracteres (você digitou ' + repTxt.length + ').';
       rep.focus();
       return;
     }
@@ -326,7 +335,7 @@ function renderConfronto(moduloId, d) {
         method: 'POST',
         body: JSON.stringify({ tentativa_id: d.tentativa_id, escolha_visual_final: escolhaFinal, replica: repTxt }),
       });
-      if (res.concluido) renderProtocolo(res);
+      if (res.concluido) renderProtocolo(res, moduloId);
       else iniciarModulo(moduloId);
     } catch (err) {
       btn.disabled = false;
@@ -335,17 +344,21 @@ function renderConfronto(moduloId, d) {
   };
 }
 
-function renderProtocolo(d) {
+async function renderProtocolo(d, moduloId) {
   clearInterval(timerId);
+  const modId = moduloId || d.modulo_id || '';
   app.innerHTML = \`
     <section class="card">
       <span class="badge ok">Módulo concluído</span>
       <h2>Entrega registrada com sucesso</h2>
-      <p>Guarde ou copie o protocolo verificável abaixo caso precise comprovar a entrega no Google Classroom. A nota e o detalhamento da rubrica serão liberados somente após o fechamento do prazo do módulo.</p>
+      <p>Guarde ou copie o protocolo verificável abaixo caso precise comprovar a entrega no Google Classroom.</p>
       <p class="proto" id="protoTxt">\${esc(d.protocolo)}</p>
       <div class="row" style="margin-top:14px">
         <button id="btnCopiar" type="button">Copiar protocolo</button>
         <button class="sec" id="btnInicio" type="button">Voltar aos módulos</button>
+      </div>
+      <div id="statusFeedback" class="callout" style="margin-top:16px">
+        <strong>Avaliação imediata:</strong> finalizando a análise das suas justificativas…
       </div>
     </section>\`;
   $('#btnCopiar').onclick = async () => {
@@ -353,6 +366,90 @@ function renderProtocolo(d) {
     $('#btnCopiar').textContent = 'Protocolo copiado!';
   };
   $('#btnInicio').onclick = renderModulos;
+
+  if (!modId) return;
+  for (let tentativa = 0; tentativa < 6; tentativa++) {
+    try {
+      const r = await api('/api/modulos/' + encodeURIComponent(modId) + '/resultado');
+      if (r.liberado) {
+        renderResultadoHtml(modId, r);
+        return;
+      }
+      if (!r.em_processamento) {
+        const box = $('#statusFeedback');
+        if (box) box.innerHTML = '<strong>Status:</strong> ' + esc(r.mensagem || 'Aguardando revisão docente.');
+        return;
+      }
+    } catch {
+      return;
+    }
+    await new Promise((ok) => setTimeout(ok, 2500));
+  }
+  const box = $('#statusFeedback');
+  if (box) {
+    box.innerHTML = '<strong>Quase lá!</strong> Suas respostas ainda estão sendo processadas em segundo plano. Clique em <em>Ver protocolo / resultado</em> em alguns instantes.';
+  }
+}
+
+function renderResultadoHtml(moduloId, r) {
+  app.innerHTML = \`<section class="card">
+    <div class="row"><h2>\${esc(r.titulo)}</h2><span class="badge ok">Nota: \${r.nota_modulo.toFixed(1)} / 100</span></div>
+    <p class="muted">Protocolo: <span class="proto" style="font-size:.95rem;padding:4px 9px">\${esc(r.protocolo)}</span></p>
+    \${!r.gabarito_liberado ? '<div class="callout"><strong>Aprendizagem processual:</strong> sua nota e o feedback formativo estão disponíveis imediatamente. O gabarito comentado será liberado após o encerramento do prazo geral do módulo.</div>' : ''}
+    \${r.itens.map((it, idx) => \`
+      <div class="callout">
+        <div class="row">
+          <strong>Questão \${idx + 1} · Nota: \${it.nota !== null ? it.nota.toFixed(1) : 'Em revisão'} / 100</strong>
+          \${it.revisado_docente ? '<span class="badge ok">Revisada pelo docente</span>' : '<span class="badge">Correção automatizada</span>'}
+        </div>
+        <p class="muted" style="margin:4px 0">Trajetória: \${esc(it.trajetoria)}</p>
+        \${it.pontos_escolha !== null && it.pontos_escolha !== undefined ? '<p class="muted" style="margin:2px 0">Escolha final: <strong>' + Number(it.pontos_escolha).toFixed(1) + ' / 40</strong> · Justificativa e réplica: <strong>' + Number(it.pontos_justificativa ?? 0).toFixed(1) + ' / 60</strong></p>' : ''}
+        \${it.feedback_formativo ? '<div class="feedback-box"><strong>Feedback formativo:</strong> ' + esc(it.feedback_formativo) + '</div>' : ''}
+        \${Array.isArray(it.criterios) && it.criterios.length ? \`
+          <table class="rubrica">
+            <thead><tr><th>Critério</th><th>Nível</th><th>Pts</th></tr></thead>
+            <tbody>
+              \${it.criterios.map((c) => \`
+                <tr>
+                  <td>\${esc(c.rotulo)}\${c.trecho ? '<span class="quote">“' + esc(c.trecho) + '”</span>' : ''}</td>
+                  <td>\${c.nivel}/3</td>
+                  <td>\${Number(c.pontos).toFixed(1)}/\${c.max_pontos}</td>
+                </tr>\`).join('')}
+            </tbody>
+          </table>\` : ''}
+        \${r.gabarito_liberado && it.gabarito ? \`
+          <div class="callout gabarito" style="margin-top:10px">
+            <strong>Gabarito comentado:</strong> \${esc(it.gabarito.texto_correto)}<br>
+            <span class="muted">\${esc(it.gabarito.justificativa_esperada)}</span>
+          </div>\` : ''}
+        \${it.contestacao ? '<p class="muted" style="margin-top:8px"><em>Contestação registrada: ' + esc(it.contestacao) + '</em></p>' : (it.pode_contestar ? \`
+          <details style="margin-top:8px"><summary style="cursor:pointer;color:var(--primary);font-weight:600">Contestar esta avaliação (prazo de 7 dias)</summary>
+            <textarea data-ct="\${esc(it.tentativa_id)}" minlength="20" maxlength="1000" placeholder="Indique qual critério da rubrica você contesta e o trecho da sua resposta (20 a 1.000 caracteres)..."></textarea>
+            <div class="err" data-ct-err="\${esc(it.tentativa_id)}"></div>
+            <button data-enviar-ct="\${esc(it.tentativa_id)}" type="button" style="margin-top:6px">Enviar contestação</button>
+          </details>\` : '')}
+      </div>\`).join('')}
+    <button class="sec" id="voltar">Voltar aos módulos</button>
+  </section>\`;
+  $('#voltar').onclick = renderModulos;
+  app.querySelectorAll('[data-enviar-ct]').forEach((b) => b.onclick = async () => {
+    const tid = b.dataset.enviarCt;
+    const txt = app.querySelector('[data-ct="' + tid + '"]').value.trim();
+    const errEl = app.querySelector('[data-ct-err="' + tid + '"]');
+    errEl.textContent = '';
+    if (txt.length < 20 || txt.length > 1000) {
+      errEl.textContent = 'A contestação deve ter entre 20 e 1.000 caracteres.';
+      return;
+    }
+    b.disabled = true;
+    try {
+      await api('/api/avaliacoes/' + encodeURIComponent(tid) + '/contestar', { method: 'POST', body: JSON.stringify({ contestacao: txt }) });
+      verResultado(moduloId);
+    } catch (err) {
+      b.disabled = false;
+      errEl.textContent = err.message;
+    }
+  });
 }
 
 async function verResultado(moduloId) {
@@ -369,57 +466,7 @@ async function verResultado(moduloId) {
       $('#voltar').onclick = renderModulos;
       return;
     }
-    app.innerHTML = \`<section class="card">
-      <div class="row"><h2>\${esc(r.titulo)}</h2><span class="badge ok">Nota: \${r.nota_modulo.toFixed(1)} / 100</span></div>
-      <p class="muted">Protocolo: \${esc(r.protocolo)}</p>
-      \${r.itens.map((it, idx) => \`
-        <div class="callout">
-          <div class="row">
-            <strong>Questão \${idx + 1} · Nota: \${it.nota !== null ? it.nota.toFixed(1) : 'Em revisão'} / 100</strong>
-            \${it.revisado_docente ? '<span class="badge ok">Revisada pelo docente</span>' : '<span class="badge">Correção automatizada</span>'}
-          </div>
-          <p class="muted" style="margin:4px 0">Trajetória: \${esc(it.trajetoria)}</p>
-          \${it.pontos_escolha !== null && it.pontos_escolha !== undefined ? '<p class="muted" style="margin:2px 0">Escolha final: <strong>' + Number(it.pontos_escolha).toFixed(1) + ' / 40</strong> · Justificativa e réplica: <strong>' + Number(it.pontos_justificativa ?? 0).toFixed(1) + ' / 60</strong></p>' : ''}
-          \${Array.isArray(it.criterios) && it.criterios.length ? \`
-            <table class="rubrica">
-              <thead><tr><th>Critério</th><th>Nível</th><th>Pts</th></tr></thead>
-              <tbody>
-                \${it.criterios.map((c) => \`
-                  <tr>
-                    <td>\${esc(c.rotulo)}\${c.trecho ? '<span class="quote">“' + esc(c.trecho) + '”</span>' : ''}</td>
-                    <td>\${c.nivel}/3</td>
-                    <td>\${Number(c.pontos).toFixed(1)}/\${c.max_pontos}</td>
-                  </tr>\`).join('')}
-              </tbody>
-            </table>\` : ''}
-          \${it.contestacao ? '<p class="muted" style="margin-top:8px"><em>Contestação registrada: ' + esc(it.contestacao) + '</em></p>' : (it.pode_contestar ? \`
-            <details style="margin-top:8px"><summary style="cursor:pointer;color:var(--navy);font-weight:600">Contestar esta avaliação (prazo de 7 dias)</summary>
-              <textarea data-ct="\${esc(it.tentativa_id)}" minlength="20" maxlength="1000" placeholder="Indique qual critério da rubrica você contesta e o trecho da sua resposta (20 a 1.000 caracteres)..."></textarea>
-              <div class="err" data-ct-err="\${esc(it.tentativa_id)}"></div>
-              <button data-enviar-ct="\${esc(it.tentativa_id)}" type="button" style="margin-top:6px">Enviar contestação</button>
-            </details>\` : '')}
-        </div>\`).join('')}
-      <button class="sec" id="voltar">Voltar aos módulos</button>
-    </section>\`;
-    $('#voltar').onclick = renderModulos;
-    app.querySelectorAll('[data-enviar-ct]').forEach((b) => b.onclick = async () => {
-      const tid = b.dataset.enviarCt;
-      const txt = app.querySelector('[data-ct="' + tid + '"]').value.trim();
-      const errEl = app.querySelector('[data-ct-err="' + tid + '"]');
-      errEl.textContent = '';
-      if (txt.length < 20 || txt.length > 1000) {
-        errEl.textContent = 'A contestação deve ter entre 20 e 1.000 caracteres.';
-        return;
-      }
-      b.disabled = true;
-      try {
-        await api('/api/avaliacoes/' + encodeURIComponent(tid) + '/contestar', { method: 'POST', body: JSON.stringify({ contestacao: txt }) });
-        verResultado(moduloId);
-      } catch (err) {
-        b.disabled = false;
-        errEl.textContent = err.message;
-      }
-    });
+    renderResultadoHtml(moduloId, r);
   } catch (err) {
     app.innerHTML = '<div class="card"><p class="err">' + esc(err.message) + '</p><button class="sec" id="voltar">Voltar</button></div>';
     $('#voltar').onclick = renderModulos;

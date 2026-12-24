@@ -1,7 +1,7 @@
 import { APP_HTML, MANIFEST_JSON } from './app-html.js';
 import { ADMIN_HTML } from './admin-html.js';
 import { gerarConfronto } from './confronto.js';
-import { processarFila } from './avaliador.js';
+import { CRITERIOS_RUBRICA, processarFila, avaliarUmaTentativa } from './avaliador.js';
 import {
   apagarRespostas,
   cadastrarCodigos,
@@ -158,7 +158,7 @@ async function gerarProtocolo(env, codigoHash, moduloId, versao) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method;
@@ -230,7 +230,7 @@ export default {
     if (mIniciar && method === 'POST') return await iniciarOuRetomarModulo(env, sessao, mIniciar[1]);
 
     if (path === '/api/tentativas/inicial' && method === 'POST') return await registrarEscolhaInicial(request, env, sessao);
-    if (path === '/api/tentativas/replica' && method === 'POST') return await registrarReplicaFinal(request, env, sessao);
+    if (path === '/api/tentativas/replica' && method === 'POST') return await registrarReplicaFinal(request, env, sessao, ctx);
 
     const mRes = /^\/api\/modulos\/([a-z0-9-]+)\/resultado$/.exec(path);
     if (mRes && method === 'GET') return await consultarResultado(env.DB, sessao, mRes[1]);
@@ -515,7 +515,7 @@ async function registrarEscolhaInicial(request, env, sessao) {
   return resposta(201, { tentativa_id: tentativaId, confronto: conf.texto, origem_confronto: conf.origem });
 }
 
-async function registrarReplicaFinal(request, env, sessao) {
+async function registrarReplicaFinal(request, env, sessao, ctx) {
   const db = env.DB;
   let b;
   try { b = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
@@ -525,8 +525,8 @@ async function registrarReplicaFinal(request, env, sessao) {
   if (!Number.isInteger(escolha_visual_final) || escolha_visual_final < 0 || escolha_visual_final > 3) {
     return resposta(400, { erro: 'Escolha final inválida.' });
   }
-  if (rep.length < 80 || rep.length > 800) {
-    return resposta(400, { erro: 'A réplica deve ter entre 80 e 800 caracteres.' });
+  if (rep.length < 3 || rep.length > 800) {
+    return resposta(400, { erro: 'A réplica deve ter entre 3 e 800 caracteres.' });
   }
 
   const t = await db.prepare(
@@ -558,6 +558,10 @@ async function registrarReplicaFinal(request, env, sessao) {
     `UPDATE tentativas SET replica = ?, escolha_final = ?, situacao = 'pendente' WHERE id = ?`
   ).bind(rep, letraFinal, t.id).run();
 
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    ctx.waitUntil(avaliarUmaTentativa(env, t.id).catch((e) => console.error('Falha na avaliação imediata:', e)));
+  }
+
   const { total } = await db.prepare('SELECT COUNT(*) AS total FROM questoes WHERE modulo_id = ? AND versao = ?').bind(t.modulo_id, t.versao).first();
   const { feitas } = await db.prepare(
     `SELECT COUNT(*) AS feitas FROM tentativas t JOIN questoes q ON q.id = t.questao_id
@@ -585,35 +589,38 @@ async function consultarResultado(db, sessao, moduloId) {
   if (!ses?.concluido_em) return resposta(403, { erro: 'Módulo ainda não concluído.' });
 
   const agora = Date.now();
-  if (m.fecha_em && agora < Date.parse(m.fecha_em)) {
-    return resposta(200, {
-      liberado: false,
-      titulo: m.titulo,
-      protocolo: ses.protocolo,
-      mensagem: 'Notas e gabarito ficam bloqueados até o encerramento do prazo geral do módulo.',
-    });
-  }
+  const gabaritoLiberado = Boolean(m.fecha_em && agora >= Date.parse(m.fecha_em));
 
   const { results } = await db.prepare(
-    `SELECT t.id AS tentativa_id, t.escolha_inicial, t.escolha_final, t.situacao,
+    `SELECT t.id AS tentativa_id, t.questao_id, t.escolha_inicial, t.escolha_final, t.situacao,
+            q.justificativa_esperada,
             ai.valor AS valor_inicial, af.valor AS valor_final,
-            av.nota, av.niveis_sugeridos, av.niveis_validados, av.publicado_em, av.validado_em, av.contestacao
+            ac.texto AS texto_correto,
+            av.nota, av.niveis_sugeridos, av.niveis_validados, av.publicado_em, av.validado_em, av.contestacao,
+            av.feedback_formativo
      FROM tentativas t
      JOIN questoes q ON q.id = t.questao_id
      JOIN alternativas ai ON ai.questao_id = t.questao_id AND ai.letra = t.escolha_inicial
      JOIN alternativas af ON af.questao_id = t.questao_id AND af.letra = t.escolha_final
+     LEFT JOIN alternativas ac ON ac.questao_id = t.questao_id AND ac.valor = 100
      LEFT JOIN avaliacoes av ON av.tentativa_id = t.id
      WHERE t.codigo_hash = ? AND q.modulo_id = ? AND q.versao = ?
      ORDER BY q.ordem ASC`
   ).bind(sessao.hash, m.id, m.versao).all();
 
+  const pendentes = results.filter((r) => r.situacao === 'pendente').length;
   const todasAvaliadas = results.length > 0 && results.every((r) => r.nota !== null && ['publicada', 'validada'].includes(r.situacao));
   if (!todasAvaliadas) {
     return resposta(200, {
       liberado: false,
+      em_processamento: pendentes > 0,
+      pendentes,
+      gabarito_liberado: false,
       titulo: m.titulo,
       protocolo: ses.protocolo,
-      mensagem: 'Suas justificativas ainda estão na fila de correção ou em revisão docente. Volte em breve.',
+      mensagem: pendentes > 0
+        ? 'Finalizando a avaliação das suas respostas. Aguarde alguns segundos…'
+        : 'Suas justificativas estão em revisão docente. Volte em breve.',
     });
   }
 
@@ -629,10 +636,14 @@ async function consultarResultado(db, sessao, moduloId) {
     let pontosEscolha = null;
     let pontosJustificativa = null;
     let criterios = [];
+    let feedbackFormativo = r.feedback_formativo || '';
     const baseJson = r.niveis_validados || r.niveis_sugeridos;
     if (baseJson) {
       try {
         const parsed = JSON.parse(baseJson);
+        if (!feedbackFormativo && parsed?.feedback_formativo) {
+          feedbackFormativo = String(parsed.feedback_formativo);
+        }
         const mapaCrits = parsed?.criterios || parsed;
         if (mapaCrits && typeof mapaCrits === 'object') {
           let somaJ = 0;
@@ -656,7 +667,7 @@ async function consultarResultado(db, sessao, moduloId) {
         }
       } catch { /* mantém apenas a nota total se JSON legado */ }
     }
-    return {
+    const item = {
       tentativa_id: r.tentativa_id,
       nota: r.nota,
       trajetoria,
@@ -664,12 +675,28 @@ async function consultarResultado(db, sessao, moduloId) {
       pontos_escolha: pontosEscolha,
       pontos_justificativa: pontosJustificativa,
       criterios,
+      feedback_formativo: feedbackFormativo,
       contestacao: r.contestacao,
       pode_contestar: podeContestar,
     };
+    if (gabaritoLiberado) {
+      item.gabarito = {
+        texto_correto: r.texto_correto || '',
+        justificativa_esperada: r.justificativa_esperada || '',
+      };
+    }
+    return item;
   });
 
-  return resposta(200, { liberado: true, titulo: m.titulo, protocolo: ses.protocolo, nota_modulo: notaModulo, itens });
+  return resposta(200, {
+    liberado: true,
+    gabarito_liberado: gabaritoLiberado,
+    fecha_em: m.fecha_em,
+    titulo: m.titulo,
+    protocolo: ses.protocolo,
+    nota_modulo: notaModulo,
+    itens,
+  });
 }
 
 async function contestarAvaliacao(request, db, sessao, tentativaId) {

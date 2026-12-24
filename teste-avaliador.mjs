@@ -51,6 +51,7 @@ function jsonValido(overrides = {}) {
     alerta_manipulacao: false,
     alerta_incoerencia: false,
     observacao: 'Boa articulação de VPL com menção parcial à liquidez.',
+    feedback_formativo: 'Você articulou bem o conceito de VPL e os números do caso. Como próximo passo, compare explicitamente os riscos de liquidez no curto prazo.',
     ...overrides,
   });
 }
@@ -99,6 +100,7 @@ await caso('avaliação normal publica automaticamente sem vazar codigo_hash/tur
   assert.equal(r.situacao, 'publicada');
   assert.equal(r.flag_revisao, 0);
   assert.equal(r.nota, 63.3);
+  assert.ok(r.feedback_formativo.includes('VPL'));
   assert.equal(promptVisto.includes('HASH_SECRETO_NAO_ENVIAR'), false);
   assert.equal(promptVisto.includes('TURMA_SIGILOSA_2026'), false);
   assert.equal(promptVisto.includes('t-1'), false);

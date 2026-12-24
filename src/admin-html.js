@@ -195,14 +195,19 @@ export const ADMIN_HTML = `<!doctype html>
       </div>
 
       <div class="card">
-        <h3 style="margin-top:0">Ou cadastrar códigos existentes manualmente (1 por linha)</h3>
+        <h3 style="margin-top:0">Cadastrar turma com Nome, E-mail e Código (1 por linha)</h3>
+        <p class="muted">Cole ou envie uma linha por estudante no formato <code>Nome, E-mail, Código</code> (ou apenas <code>Nome, E-mail</code> para gerar códigos automaticamente). Os dados ficam protegidos pelo Cloudflare Access e eliminam a necessidade de guardar <code>mapa-privado.csv</code>.</p>
         <form id="fImpCod">
           <div class="row-left" style="margin-bottom:8px">
             <label>Turma<br><input id="impTurma" type="text" placeholder="Ex.: ADM-2026-2A" maxlength="60" required></label>
+            <label>Prefixo (se gerar)<br><input id="impPrefixo" type="text" value="PLT" maxlength="8" style="width:110px"></label>
           </div>
-          <textarea id="impLista" placeholder="ALUNO-001&#10;ALUNO-002&#10;..." required></textarea>
-          <div style="margin-top:8px">
-            <button class="sec" type="submit">Enviar hashes para o servidor</button>
+          <textarea id="impLista" placeholder="Ana Silva, ana@ufba.br, PLT-ABCD-1234&#10;Bruno Lima, bruno@ufba.br&#10;ALUNO-003" required></textarea>
+          <div style="margin-top:8px" class="row-left">
+            <button type="submit">Salvar turma no servidor</button>
+            <label class="muted" style="display:flex;gap:6px;align-items:center">
+              <input id="impForcar" type="checkbox"> Autorizar exceção (acima de 55/turma ou 110/semestre)
+            </label>
           </div>
           <div id="impMsg"></div>
         </form>
@@ -211,49 +216,34 @@ export const ADMIN_HTML = `<!doctype html>
 
     <div id="tab-exportar" class="hide">
       <div class="card">
-        <h3 style="margin-top:0">1. Baixar CSV pseudonimizado (Google Drive / Sheets / Excel)</h3>
-        <p class="muted">As notas só entram na coluna <code>nota_modulo</code> quando todas as questões do módulo foram avaliadas (evita importar nota incompleta). O CSV usa UTF-8 com BOM para preservar acentos no Google Sheets e no Excel.</p>
-        <div class="row-left" style="margin-bottom:10px">
+        <h3 style="margin-top:0">Exportação única pronta para Google Classroom / Sheets</h3>
+        <p class="muted">Baixe uma única planilha já associada ao estudante (<strong>Nome, E-mail, Código, Nota do Módulo e Status</strong>), pronta para importar no Google Classroom ou abrir no Google Sheets / Excel (UTF-8 com BOM). A nota só é preenchida quando todas as questões do módulo foram avaliadas.</p>
+        <div class="row-left" style="margin-bottom:12px">
           <label>Formato<br>
             <select id="expFormato">
-              <option value="modulo">Por módulo (com trajetórias)</option>
+              <option value="classroom">Google Classroom (Nome, E-mail, Código, Nota, Status)</option>
+              <option value="modulo">Completo por módulo (com trajetórias)</option>
               <option value="matriz">Matriz consolidada (todos os módulos)</option>
-              <option value="calibracao">Amostra de calibração às cegas (Etapa 5)</option>
+              <option value="calibracao">Amostra de calibração às cegas (sem identificação)</option>
             </select>
           </label>
-          <label>Módulo<br><select id="expMod"><option value="">Selecione…</option></select></label>
+          <label>Módulo<br><select id="expMod"><option value="">Média geral (todos os módulos)</option></select></label>
           <label>Turma<br><select id="expTurma"><option value="">Todas as turmas</option></select></label>
-          <label>Separador<br>
-            <select id="expSep">
-              <option value="virgula">Vírgula (,) — Google Sheets / Drive / Classroom</option>
-              <option value="ponto_virgula">Ponto e vírgula (;) — Excel pt-BR</option>
-            </select>
-          </label>
-        </div>
-        <button id="btnBaixarCsv" type="button">Baixar CSV</button>
-        <div id="expMsg"></div>
-      </div>
-
-      <div class="card">
-        <h3 style="margin-top:0">2. Cruzamento local para Google Classroom (nomes nunca vão ao servidor)</h3>
-        <p class="muted">Selecione abaixo o arquivo <strong>mapa-privado-&lt;turma&gt;.csv</strong> salvo no seu computador/Drive (colunas <code>codigo,hash_sha256,turma,email_classroom,nome_aluno</code>). O cruzamento acontece 100% na memória do seu navegador e gera o CSV pronto para importar no Google Classroom ou abrir no Google Sheets.</p>
-        <div class="row-left" style="margin-bottom:10px">
-          <label>Arquivo mapa privado (.csv)<br><input id="clsMapaFile" type="file" accept=".csv,text/csv"></label>
-          <label>Módulo<br><select id="clsMod"><option value="">Média geral (todos)</option></select></label>
           <label>Escala<br>
-            <select id="clsEscala">
+            <select id="expEscala">
               <option value="100">0 a 100</option>
               <option value="10">0 a 10</option>
             </select>
           </label>
+          <label>Separador<br>
+            <select id="expSep">
+              <option value="virgula">Vírgula (,) — Google Classroom / Sheets</option>
+              <option value="ponto_virgula">Ponto e vírgula (;) — Excel pt-BR</option>
+            </select>
+          </label>
         </div>
-        <button id="btnCruzarClassroom" class="teal" type="button">Gerar CSV pronto para Google Classroom</button>
-        <div id="clsMsg"></div>
-        <div class="callout" style="margin-top:12px">
-          <strong>Prefere cruzar dentro de uma Planilha Google privada no Drive?</strong><br>
-          Importe o CSV baixado em uma aba <code>notas</code> e use no seu mapa privado (supondo <code>hash_sha256</code> na coluna B):<br>
-          <code class="mono">=IFERROR(XLOOKUP(B2; notas!B:B; notas!N:N); "")</code> (ou em português: <code class="mono">=SEERRO(PROCX(B2; notas!B:B; notas!N:N); "")</code>).
-        </div>
+        <button id="btnBaixarCsv" class="teal" type="button">Baixar planilha pronta para Google Classroom</button>
+        <div id="expMsg"></div>
       </div>
     </div>
 
@@ -455,9 +445,8 @@ function preencherSelects(resumo) {
   sync($('#filtTurma'), turmaOpts, 'Todas as turmas');
   sync($('#revMod'), modOpts, 'Todos');
   sync($('#revTurma'), turmaOpts, 'Todas');
-  sync($('#expMod'), modOpts, 'Selecione…');
+  sync($('#expMod'), modOpts, 'Média geral (todos)');
   sync($('#expTurma'), turmaOpts, 'Todas as turmas');
-  sync($('#clsMod'), modOpts, 'Média geral (todos)');
   sync($('#delMod'), modOpts, 'Selecione…');
   sync($('#delTurma'), turmaOpts, 'Selecione…');
 
@@ -793,12 +782,28 @@ $('#fImpCod').onsubmit = async (e) => {
   e.preventDefault();
   setMsg($('#impMsg'), '', '');
   const turma = $('#impTurma').value.trim();
-  const raw = $('#impLista').value.split(/\\r?\\n/).map((s) => s.trim().toUpperCase()).filter(Boolean);
+  const prefixo = ($('#impPrefixo').value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '') || 'PLT');
+  const forcar = $('#impForcar').checked;
+  const raw = $('#impLista').value.split(/\\r?\\n/).map((s) => s.trim()).filter(Boolean);
   if (!turma || !raw.length) return;
   try {
-    const hashes = await Promise.all(raw.map((c) => /^[A-F0-9]{64}$/.test(c) ? c.toLowerCase() : sha256HexBrowser(c)));
-    const r = await api('/api/admin/codigos', { method: 'POST', body: JSON.stringify({ turma, codigos: hashes }) });
-    setMsg($('#impMsg'), 'ok', r.novos + ' novos códigos adicionados (' + r.ja_existiam + ' já existiam). Total turma: ' + r.total_turma + '/' + r.limite_turma + '.');
+    const alunos = raw.map((linha) => {
+      const sep = linha.includes(';') ? ';' : ',';
+      const cols = linha.split(sep).map((c) => c.trim());
+      if (cols.length >= 3) {
+        return { nome_aluno: cols[0], email_aluno: cols[1], codigo: cols[2].toUpperCase() };
+      }
+      if (cols.length === 2 && cols[1].includes('@')) {
+        return { nome_aluno: cols[0], email_aluno: cols[1], codigo: prefixo + '-' + blocoAleatorio(4) + '-' + blocoAleatorio(4) };
+      }
+      return { codigo: cols[0].toUpperCase(), nome_aluno: '', email_aluno: '' };
+    });
+    const r = await api('/api/admin/codigos', { method: 'POST', body: JSON.stringify({ turma, alunos, forcar }) });
+    const slug = turma.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const linhasCsv = ['Nome,E-mail,Código,Turma']
+      .concat(alunos.map((a) => [csvCellLocal(a.nome_aluno), csvCellLocal(a.email_aluno), csvCellLocal(a.codigo), csvCellLocal(turma)].join(',')));
+    baixarArquivo('codigos-' + slug + '.csv', '\\uFEFF' + linhasCsv.join('\\r\\n'));
+    setMsg($('#impMsg'), 'ok', r.novos + ' novos alunos cadastrados (' + r.ja_existiam + ' atualizados). Total turma: ' + r.total_turma + '/' + r.limite_turma + '. Lista de códigos baixada!');
     $('#impLista').value = '';
     await carregarResumo();
   } catch (err) {
@@ -807,7 +812,9 @@ $('#fImpCod').onsubmit = async (e) => {
 };
 
 $('#expFormato').onchange = () => {
-  $('#expMod').disabled = $('#expFormato').value === 'matriz';
+  const f = $('#expFormato').value;
+  $('#expMod').disabled = f === 'matriz';
+  $('#expEscala').disabled = f !== 'classroom';
 };
 
 $('#btnBaixarCsv').onclick = async () => {
@@ -816,11 +823,12 @@ $('#btnBaixarCsv').onclick = async () => {
   const mod = $('#expMod').value;
   const turma = $('#expTurma').value;
   const sep = $('#expSep').value;
+  const escala = $('#expEscala').value;
   if (formato === 'modulo' && !mod) {
     setMsg($('#expMsg'), 'err', 'Selecione um módulo.');
     return;
   }
-  const q = new URLSearchParams({ formato, sep });
+  const q = new URLSearchParams({ formato, sep, escala });
   if (mod) q.set('modulo_id', mod);
   if (turma) q.set('turma', turma);
   try {
@@ -834,89 +842,9 @@ $('#btnBaixarCsv').onclick = async () => {
     a.download = fname;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-    setMsg($('#expMsg'), 'ok', 'Arquivo "' + fname + '" baixado. Pode importar diretamente no Google Drive / Sheets.');
+    setMsg($('#expMsg'), 'ok', 'Arquivo "' + fname + '" baixado e pronto para uso.');
   } catch (err) {
     setMsg($('#expMsg'), 'err', err.message);
-  }
-};
-
-function parseCsvLinha(linha, sep) {
-  const out = [];
-  let cur = '', emAspas = false;
-  for (let i = 0; i < linha.length; i++) {
-    const ch = linha[i];
-    if (emAspas) {
-      if (ch === '"' && linha[i + 1] === '"') { cur += '"'; i++; }
-      else if (ch === '"') emAspas = false;
-      else cur += ch;
-    } else {
-      if (ch === '"') emAspas = true;
-      else if (ch === sep) { out.push(cur); cur = ''; }
-      else cur += ch;
-    }
-  }
-  out.push(cur);
-  return out;
-}
-
-$('#btnCruzarClassroom').onclick = async () => {
-  setMsg($('#clsMsg'), '', '');
-  const file = $('#clsMapaFile').files?.[0];
-  if (!file) { setMsg($('#clsMsg'), 'err', 'Selecione o arquivo mapa-privado CSV.'); return; }
-  const mod = $('#clsMod').value;
-  const escala = Number($('#clsEscala').value);
-  try {
-    const txt = (await file.text()).replace(/^\\uFEFF/, '');
-    const linhasTxt = txt.split(/\\r?\\n/).filter((l) => l.trim() !== '');
-    if (linhasTxt.length < 2) throw new Error('CSV privado vazio ou sem cabeçalho.');
-    const sep = linhasTxt[0].includes(';') && !linhasTxt[0].includes(',') ? ';' : ',';
-    const cab = parseCsvLinha(linhasTxt[0], sep).map((c) => c.trim().toLowerCase());
-    const idxHash = cab.indexOf('hash_sha256');
-    const idxCod = cab.indexOf('codigo');
-    const idxEmail = cab.indexOf('email_classroom');
-    const idxNome = cab.indexOf('nome_aluno');
-    if (idxHash === -1 && idxCod === -1) {
-      throw new Error('O CSV precisa ter a coluna "hash_sha256" ou "codigo".');
-    }
-
-    const q = new URLSearchParams();
-    if (mod) q.set('modulo_id', mod);
-    const dados = await api('/api/admin/exportar/notas-json' + (q.toString() ? '?' + q.toString() : ''));
-    const mapaSrv = new Map(dados.linhas.map((l) => [l.codigo_hash, l]));
-
-    const saida = ['Email,Nome,Turma,Protocolo,Nota,Status,Acerto_Direto,Aprendizagem_Mediada,Recuo_Sob_Pressao'];
-    let casados = 0;
-    for (let i = 1; i < linhasTxt.length; i++) {
-      const cols = parseCsvLinha(linhasTxt[i], sep);
-      let h = idxHash !== -1 ? (cols[idxHash] || '').trim().toLowerCase() : '';
-      if (!h && idxCod !== -1 && cols[idxCod]) {
-        h = await sha256HexBrowser(cols[idxCod].trim().toUpperCase());
-      }
-      const reg = mapaSrv.get(h);
-      if (!reg) continue;
-      casados++;
-      const notaBruta = mod ? reg.nota_modulo : reg.media_geral;
-      const notaEsc = notaBruta !== null && notaBruta !== undefined
-        ? (escala === 10 ? (Math.round((notaBruta / 10) * 10) / 10) : notaBruta)
-        : '';
-      const email = idxEmail !== -1 ? (cols[idxEmail] || '').trim() : '';
-      const nome = idxNome !== -1 ? (cols[idxNome] || '').trim() : '';
-      saida.push([
-        csvCellLocal(email), csvCellLocal(nome), csvCellLocal(reg.turma),
-        csvCellLocal(mod ? (reg.protocolo || '') : ''),
-        notaEsc,
-        csvCellLocal(mod ? (reg.status_modulo || '') : 'consolidado'),
-        mod ? reg.acerto_direto : '',
-        mod ? reg.aprendizagem_mediada : '',
-        mod ? reg.recuo_sob_pressao : '',
-      ].join(','));
-    }
-
-    const fname = 'classroom-' + (mod || 'media-geral') + '.csv';
-    baixarArquivo(fname, '\\uFEFF' + saida.join('\\r\\n'));
-    setMsg($('#clsMsg'), 'ok', casados + ' registros cruzados localmente (nenhum nome ou e-mail foi enviado ao servidor). Arquivo "' + fname + '" baixado!');
-  } catch (err) {
-    setMsg($('#clsMsg'), 'err', err.message);
   }
 };
 

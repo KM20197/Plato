@@ -72,7 +72,8 @@ export async function cadastrarCodigos(request, env) {
   try { body = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
 
   const turma = String(body?.turma ?? '').trim();
-  const lista = Array.isArray(body?.codigos) ? body.codigos : [];
+  const listaAlunos = Array.isArray(body?.alunos) ? body.alunos : null;
+  const lista = listaAlunos ? listaAlunos : (Array.isArray(body?.codigos) ? body.codigos : []);
   const forcar = Boolean(body?.forcar);
   if (!turma || turma.length > 60) {
     return resposta(400, { erro: 'Informe um nome de turma válido (até 60 caracteres).' });
@@ -81,14 +82,33 @@ export async function cadastrarCodigos(request, env) {
     return resposta(400, { erro: 'Informe entre 1 e 150 códigos por envio.' });
   }
 
-  const hashesUnicos = new Set();
+  const registrosUnicos = new Map();
   for (const item of lista) {
-    const bruto = String(item ?? '').trim().toUpperCase();
+    let bruto = '';
+    let nomeAluno = null;
+    let emailAluno = null;
+    let codigoExibicao = null;
+
+    if (item && typeof item === 'object') {
+      bruto = String(item.codigo ?? item.hash ?? '').trim().toUpperCase();
+      nomeAluno = item.nome_aluno ? String(item.nome_aluno).trim().slice(0, 120) : null;
+      emailAluno = item.email_aluno ? String(item.email_aluno).trim().slice(0, 160) : null;
+      if (item.codigo && !/^[A-F0-9]{64}$/.test(bruto)) {
+        codigoExibicao = bruto;
+      } else if (item.codigo_exibicao) {
+        codigoExibicao = String(item.codigo_exibicao).trim().toUpperCase().slice(0, 40);
+      }
+    } else {
+      bruto = String(item ?? '').trim().toUpperCase();
+      if (bruto && !/^[A-F0-9]{64}$/.test(bruto)) {
+        codigoExibicao = bruto;
+      }
+    }
     if (!bruto) continue;
     const hash = /^[A-F0-9]{64}$/.test(bruto) ? bruto.toLowerCase() : await sha256Hex(bruto);
-    hashesUnicos.add(hash);
+    registrosUnicos.set(hash, { hash, codigo_exibicao: codigoExibicao, nome_aluno: nomeAluno, email_aluno: emailAluno });
   }
-  if (!hashesUnicos.size) {
+  if (!registrosUnicos.size) {
     return resposta(400, { erro: 'Nenhum código válido encontrado.' });
   }
 
@@ -101,7 +121,7 @@ export async function cadastrarCodigos(request, env) {
   const existentesSet = new Set(existentesRows.map((r) => r.hash));
 
   let novos = 0;
-  for (const h of hashesUnicos) {
+  for (const h of registrosUnicos.keys()) {
     if (!existentesSet.has(h)) novos++;
   }
 
@@ -123,8 +143,16 @@ export async function cadastrarCodigos(request, env) {
   }
 
   const cmds = [];
-  for (const h of hashesUnicos) {
-    cmds.push(db.prepare('INSERT OR IGNORE INTO codigos (hash, turma) VALUES (?, ?)').bind(h, turma));
+  for (const reg of registrosUnicos.values()) {
+    cmds.push(
+      db.prepare(
+        `INSERT INTO codigos (hash, turma, codigo_exibicao, nome_aluno, email_aluno) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(hash) DO UPDATE SET
+           codigo_exibicao = COALESCE(excluded.codigo_exibicao, codigos.codigo_exibicao),
+           nome_aluno = COALESCE(excluded.nome_aluno, codigos.nome_aluno),
+           email_aluno = COALESCE(excluded.email_aluno, codigos.email_aluno)`
+      ).bind(reg.hash, turma, reg.codigo_exibicao, reg.nome_aluno, reg.email_aluno)
+    );
   }
   await db.batch(cmds);
 
@@ -136,9 +164,9 @@ export async function cadastrarCodigos(request, env) {
 
   return resposta(201, {
     turma,
-    recebidos: hashesUnicos.size,
+    recebidos: registrosUnicos.size,
     novos,
-    ja_existiam: hashesUnicos.size - novos,
+    ja_existiam: registrosUnicos.size - novos,
     total_turma: novoTotalTurma,
     total_semestre: novoTotalSemestre,
     limite_turma: maxTurma,
@@ -500,11 +528,12 @@ async function montarDadosNotasModulo(db, moduloId, turmaFiltro) {
   const whereCod = turmaFiltro ? 'WHERE c.turma = ?' : '';
   const bindsCod = turmaFiltro ? [turmaFiltro] : [];
   const { results: alunos } = await db.prepare(
-    `SELECT c.hash, c.turma, s.iniciado_em, s.concluido_em, s.protocolo
+    `SELECT c.hash, c.turma, c.codigo_exibicao, c.nome_aluno, c.email_aluno,
+            s.iniciado_em, s.concluido_em, s.protocolo
      FROM codigos c
      LEFT JOIN sessoes_modulo s ON s.codigo_hash = c.hash AND s.modulo_id = ? AND s.versao = ?
      ${whereCod}
-     ORDER BY c.turma ASC, c.hash ASC`
+     ORDER BY c.turma ASC, COALESCE(c.nome_aluno, c.hash) ASC`
   ).bind(m.id, m.versao, ...bindsCod).all();
 
   const whereTent = turmaFiltro ? 'AND c.turma = ?' : '';
@@ -564,6 +593,9 @@ async function montarDadosNotasModulo(db, moduloId, turmaFiltro) {
     return {
       turma: al.turma,
       codigo_hash: al.hash,
+      codigo_exibicao: al.codigo_exibicao || '',
+      nome_aluno: al.nome_aluno || '',
+      email_aluno: al.email_aluno || '',
       modulo_id: m.id,
       status_modulo: status,
       protocolo: al.protocolo || '',
@@ -627,8 +659,75 @@ export async function exportarNotasCsv(db, url) {
   const formato = (url.searchParams.get('formato') || 'modulo').trim();
   const moduloId = (url.searchParams.get('modulo_id') || '').trim();
   const turmaFiltro = (url.searchParams.get('turma') || '').trim();
+  const escala = Number(url.searchParams.get('escala') || 100) === 10 ? 10 : 100;
   const sep = url.searchParams.get('sep') === 'ponto_virgula' ? ';' : ',';
+  const aplicarEscala = (n) => (n === null || n === undefined ? null : (escala === 10 ? arredondar1(Number(n) / 10) : Number(n)));
   const fmtNum = (n) => (n === null || n === undefined ? '' : (sep === ';' ? String(n).replace('.', ',') : String(n)));
+
+  if (formato === 'classroom') {
+    if (!moduloId) {
+      const { results: modulos } = await db.prepare(
+        'SELECT id, titulo FROM modulos WHERE ativo = 1 ORDER BY publicado_em ASC'
+      ).all();
+      const whereCod = turmaFiltro ? 'WHERE turma = ?' : '';
+      const bindsCod = turmaFiltro ? [turmaFiltro] : [];
+      const { results: alunos } = await db.prepare(
+        `SELECT hash, turma, codigo_exibicao, nome_aluno, email_aluno FROM codigos ${whereCod} ORDER BY turma ASC, COALESCE(nome_aluno, hash) ASC`
+      ).bind(...bindsCod).all();
+      const mapa = new Map(alunos.map((a) => [a.hash, {
+        nome_aluno: a.nome_aluno || '',
+        email_aluno: a.email_aluno || '',
+        codigo: a.codigo_exibicao || a.hash,
+        turma: a.turma,
+        notas: [],
+      }]));
+      for (const m of modulos) {
+        const d = await montarDadosNotasModulo(db, m.id, turmaFiltro);
+        if (!d) continue;
+        for (const l of d.linhas) {
+          const reg = mapa.get(l.codigo_hash);
+          if (reg && l.nota_modulo !== null) reg.notas.push(l.nota_modulo);
+        }
+      }
+      const cab = ['Nome', 'E-mail', 'Código', 'Turma', 'Nota do Módulo', 'Status'];
+      const rows = [...mapa.values()].map((reg) => {
+        const media = reg.notas.length ? arredondar1(reg.notas.reduce((a, b) => a + b, 0) / reg.notas.length) : null;
+        return [
+          reg.nome_aluno, reg.email_aluno, reg.codigo, reg.turma,
+          fmtNum(aplicarEscala(media)),
+          media !== null ? 'consolidado' : 'pendente',
+        ];
+      });
+      const csv = gerarCsv(cab, rows, sep);
+      return new Response(csv, {
+        headers: {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="platao-classroom-media-geral-${turmaFiltro || 'todas'}.csv"`,
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+
+    const dados = await montarDadosNotasModulo(db, moduloId, turmaFiltro);
+    if (!dados) return resposta(404, { erro: 'Módulo ativo não encontrado.' });
+    const cab = [
+      'Nome', 'E-mail', 'Código', 'Turma', 'Módulo', 'Protocolo',
+      'Nota do Módulo', 'Status', 'Acerto Direto', 'Aprendizagem Mediada', 'Recuo sob Pressão',
+    ];
+    const rows = dados.linhas.map((l) => [
+      l.nome_aluno, l.email_aluno, l.codigo_exibicao || l.codigo_hash, l.turma, l.modulo_id, l.protocolo,
+      fmtNum(aplicarEscala(l.nota_modulo)), l.status_modulo,
+      l.acerto_direto, l.aprendizagem_mediada, l.recuo_sob_pressao,
+    ]);
+    const csv = gerarCsv(cab, rows, sep);
+    return new Response(csv, {
+      headers: {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="platao-classroom-${moduloId}-${turmaFiltro || 'todas'}.csv"`,
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
 
   if (formato === 'calibracao') {
     const where = ["t.situacao != 'confronto'", 'av.niveis_sugeridos IS NOT NULL'];
