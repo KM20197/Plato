@@ -569,7 +569,9 @@ export async function listarExcecoes(db, url) {
   const filtro = (url.searchParams.get('filtro') || 'pendentes').trim();
   const moduloFiltro = (url.searchParams.get('modulo_id') || '').trim();
   const turmaFiltro = (url.searchParams.get('turma') || '').trim();
-  const limite = Math.min(100, Math.max(1, Number(url.searchParams.get('limite') || 50)));
+  const page = Math.max(1, Number(url.searchParams.get('page') || 1));
+  const pageSize = Math.min(100, Math.max(1, Number(url.searchParams.get('pageSize') || 50)));
+  const todos = url.searchParams.get('todos') === '1';
 
   const where = ["t.situacao != 'confronto'"];
   const binds = [];
@@ -583,7 +585,6 @@ export async function listarExcecoes(db, url) {
   }
   if (moduloFiltro) { where.push('q.modulo_id = ?'); binds.push(moduloFiltro); }
   if (turmaFiltro) { where.push('c.turma = ?'); binds.push(turmaFiltro); }
-  binds.push(limite);
 
   const { results } = await db.prepare(
     `SELECT t.id AS tentativa_id, t.codigo_hash, t.ordem_visual, c.turma, c.id_publico, c.nome_aluno, c.email_aluno,
@@ -608,8 +609,7 @@ export async function listarExcecoes(db, url) {
        CASE WHEN av.contestacao IS NOT NULL AND av.validado_em IS NULL THEN 0
             WHEN av.flag_revisao = 1 OR t.situacao = 'sugerida' THEN 1
             ELSE 2 END ASC,
-       t.criado_em ASC
-     LIMIT ?`
+       t.criado_em ASC`
   ).bind(...binds).all();
 
   const letrasVis = ['A', 'B', 'C', 'D'];
@@ -670,11 +670,46 @@ export async function listarExcecoes(db, url) {
     `SELECT COUNT(*) AS n FROM tentativas t JOIN avaliacoes av ON av.tentativa_id = t.id WHERE ${CLAUSULA_VALIDAR_TODAS}`
   ).first();
 
+  // Item 2 (Prompt B): paginação por aluno (page, pageSize=50, total, totalPages)
+  const ordemAlunos = [];
+  const seenAlunos = new Set();
+  for (const it of itens) {
+    const key = it.id_publico || it.codigo_ref;
+    if (!seenAlunos.has(key)) {
+      seenAlunos.add(key);
+      ordemAlunos.push(key);
+    }
+  }
+  const total = ordemAlunos.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const paginaAtual = Math.min(page, totalPages);
+  const elegiveisReprocessar = itens.filter((it) => !it.validado_em && (
+    it.situacao === 'pendente'
+    || it.nota === null
+    || it.nota === undefined
+    || String(it.motivo_flag || '').includes('falha_validacao_ia')
+    || String(it.motivo_flag || '').includes('retry_ia_')
+  ));
+  const elegiveisIds = elegiveisReprocessar.map((it) => it.tentativa_id);
+
+  let itensPagina = itens;
+  if (!todos) {
+    const inicio = (paginaAtual - 1) * pageSize;
+    const alunosPagina = new Set(ordemAlunos.slice(inicio, inicio + pageSize));
+    itensPagina = itens.filter((it) => alunosPagina.has(it.id_publico || it.codigo_ref));
+  }
+
   return resposta(200, {
     filtro,
-    total: itens.length,
+    page: paginaAtual,
+    pageSize,
+    total,
+    totalPages,
+    total_tentativas: itens.length,
     elegiveis_validar_todas: Number(elegiveisValidarTodas || 0),
-    itens,
+    elegiveis_reprocessar_total: elegiveisIds.length,
+    elegiveis_reprocessar_ids: elegiveisIds,
+    itens: itensPagina,
   });
 }
 

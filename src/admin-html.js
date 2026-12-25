@@ -166,7 +166,7 @@ export const ADMIN_HTML = `<!doctype html>
             </label>
           </div>
           <div class="row-left">
-            <button id="btnValidarTodas" class="teal" type="button">Validar todas as contestações</button>
+            <button id="btnValidarTodas" class="teal" type="button">Validar exceções técnicas (0)</button>
             <button id="btnReprocessarTodas" class="sec" type="button" disabled>Reprocessar pendentes com IA (0)</button>
             <button id="btnPararLoteIA" class="danger hide" type="button">Parar</button>
             <button id="btnRecarregarRev" class="sec" type="button">Recarregar fila</button>
@@ -179,7 +179,14 @@ export const ADMIN_HTML = `<!doctype html>
         </div>
       </div>
       <div class="card">
-        <p class="muted" style="margin:0 0 8px">Clique no <strong>código do estudante</strong> para abrir suas exceções, contestações e o formulário de validação.</p>
+        <div class="row" style="margin-bottom:8px">
+          <p class="muted" style="margin:0">Clique no <strong>código do estudante</strong> para abrir suas exceções, contestações e o formulário de validação.</p>
+          <div class="row-left" id="revPager">
+            <button id="btnRevPrev" class="sec" type="button" style="padding:4px 10px;font-size:.82rem">Anterior</button>
+            <span id="revPageInfo" class="muted">Página 1 / 1</span>
+            <button id="btnRevNext" class="sec" type="button" style="padding:4px 10px;font-size:.82rem">Próxima</button>
+          </div>
+        </div>
         <div class="scroll-x">
           <table id="tblRevEstudantes">
             <thead><tr><th>Código do Estudante</th><th>Nome / E-mail</th><th>Turma</th><th>Exceções</th><th>Contestações</th><th>Status</th><th>Ação IA</th></tr></thead>
@@ -667,6 +674,9 @@ $('#revMod').onchange = carregarRevisao;
 $('#revTurma').onchange = carregarRevisao;
 
 let revItensCache = [];
+let revElegiveisIds = [];
+let revPage = 1;
+let revTotalPages = 1;
 let revCodigoSelecionado = '';
 let revPararLote = false;
 
@@ -727,11 +737,14 @@ async function executarLoteReprocessamentoIA(itensAlvo, rotuloOrigem) {
 $('#btnPararLoteIA').onclick = () => { revPararLote = true; };
 
 $('#btnReprocessarTodas').onclick = () => {
-  const elegiveis = revItensCache.filter(elegivelReprocessarIA);
-  if (!elegiveis.length) return;
-  if (!confirm('Reprocessar ' + elegiveis.length + ' tentativa(s) pendente(s)/com falha individualmente via IA?')) return;
-  executarLoteReprocessamentoIA(elegiveis, 'Lote geral');
+  if (!revElegiveisIds.length) return;
+  if (!confirm('Reprocessar ' + revElegiveisIds.length + ' tentativa(s) elegível(eis) do filtro (todas as páginas) individualmente via IA?')) return;
+  const alvos = revElegiveisIds.map((id) => ({ tentativa_id: id, ordem: '?', codigo_ref: id.slice(0, 8) }));
+  executarLoteReprocessamentoIA(alvos, 'Lote geral');
 };
+
+$('#btnRevPrev').onclick = () => { if (revPage > 1) { revPage--; carregarRevisao(); } };
+$('#btnRevNext').onclick = () => { if (revPage < revTotalPages) { revPage++; carregarRevisao(); } };
 
 $('#btnValidarTodas').onclick = async () => {
   if (!confirm('Confirmar validação em lote de todas as contestações e exceções pendentes que já possuem nota válida?')) return;
@@ -919,16 +932,26 @@ function renderDetalhesEstudante(codigoKey) {
 async function carregarRevisao() {
   const tbody = $('#tblRevEstudantes tbody');
   const btnTodas = $('#btnReprocessarTodas');
+  const btnVal = $('#btnValidarTodas');
   tbody.innerHTML = '<tr><td colspan="7" class="muted">Carregando estudantes…</td></tr>';
-  const q = new URLSearchParams({ filtro: $('#revFiltro').value });
+  const q = new URLSearchParams({ filtro: $('#revFiltro').value, page: String(revPage), pageSize: '50' });
   if ($('#revMod').value) q.set('modulo_id', $('#revMod').value);
   if ($('#revTurma').value) q.set('turma', $('#revTurma').value);
   try {
     const d = await api('/api/admin/excecoes?' + q.toString());
     revItensCache = d.itens || [];
-    const totalElegiveis = revItensCache.filter(elegivelReprocessarIA).length;
+    revElegiveisIds = Array.isArray(d.elegiveis_reprocessar_ids) ? d.elegiveis_reprocessar_ids : revItensCache.filter(elegivelReprocessarIA).map((x) => x.tentativa_id);
+    revPage = d.page || 1;
+    revTotalPages = d.totalPages || 1;
+    $('#revPageInfo').textContent = 'Página ' + revPage + ' / ' + revTotalPages + ' (' + (d.total ?? 0) + ' alunos)';
+    $('#btnRevPrev').disabled = revPage <= 1;
+    $('#btnRevNext').disabled = revPage >= revTotalPages;
+    const totalElegiveis = d.elegiveis_reprocessar_total ?? revElegiveisIds.length;
     btnTodas.textContent = 'Reprocessar pendentes com IA (' + totalElegiveis + ')';
     btnTodas.disabled = totalElegiveis === 0;
+    const qtdValTodas = d.elegiveis_validar_todas ?? 0;
+    btnVal.textContent = 'Validar exceções técnicas (' + qtdValTodas + ')';
+    btnVal.disabled = qtdValTodas === 0;
 
     if (!revItensCache.length) {
       tbody.innerHTML = '<tr><td colspan="7" class="muted">Nenhuma tentativa encontrada neste filtro.</td></tr>';
