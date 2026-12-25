@@ -1,0 +1,3 @@
+# Copie para .dev.vars somente em desenvolvimento local (NUNCA faça commit de .dev.vars).
+ADMIN_TOKEN=troque-por-um-token-forte-de-desenvolvimento
+SESSION_SECRET=troque-por-um-segredo-hex-de-32-bytes-para-sessoes
