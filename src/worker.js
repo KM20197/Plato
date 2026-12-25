@@ -22,6 +22,7 @@ const QUESTOES_POR_MODULO = 5;
 const MIN_ALTERNATIVAS = 2;
 const LETRAS = ['A', 'B', 'C', 'D'];
 const TTL_SESSAO_SEG = 4 * 60 * 60;
+const TOLERANCIA_INICIAL_MS = 10 * 1000;
 const TOLERANCIA_REPLICA_MS = 60 * 1000;
 const JANELA_CONTESTACAO_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -511,10 +512,6 @@ async function iniciarOuRetomarModulo(env, sessao, moduloId) {
     Date.parse(ses.iniciado_em) + m.duracao_min * 60 * 1000,
     m.fecha_em ? Date.parse(m.fecha_em) : Infinity
   );
-  if (agora > expiraMs) {
-    return resposta(403, { erro: 'Tempo individual deste módulo encerrado.' });
-  }
-
   const { results: qs } = await db.prepare(
     'SELECT id, ordem, enunciado FROM questoes WHERE modulo_id = ? AND versao = ? ORDER BY ordem ASC'
   ).bind(m.id, m.versao).all();
@@ -530,6 +527,11 @@ async function iniciarOuRetomarModulo(env, sessao, moduloId) {
     const t = mapaT.get(q.id);
     return !t || t.situacao === 'confronto';
   });
+  const tPend = pendente ? mapaT.get(pendente.id) : null;
+  const tolMs = (tPend && tPend.situacao === 'confronto' && tPend.confronto) ? TOLERANCIA_REPLICA_MS : 0;
+  if (pendente && agora > expiraMs + tolMs) {
+    return resposta(403, { erro: 'Tempo individual deste módulo encerrado.' });
+  }
 
   if (!pendente) {
     const protocolo = await gerarProtocolo(env, sessao.hash, m.id, m.versao);
@@ -599,7 +601,7 @@ async function registrarEscolhaInicial(request, env, sessao) {
   if (q.concluido_em) return resposta(409, { erro: 'Módulo já concluído.' });
 
   const expiraMs = Math.min(Date.parse(q.iniciado_em) + q.duracao_min * 60 * 1000, q.fecha_em ? Date.parse(q.fecha_em) : Infinity);
-  if (Date.now() > expiraMs) return resposta(403, { erro: 'Tempo individual encerrado.' });
+  if (Date.now() > expiraMs + TOLERANCIA_INICIAL_MS) return resposta(403, { erro: 'Tempo individual encerrado.' });
 
   const { results: alts } = await db.prepare('SELECT letra, texto, confronto FROM alternativas WHERE questao_id = ?').bind(q.id).all();
   const ordem = await ordemAlternativas(sessao.hash, q.id, alts.map((a) => a.letra));

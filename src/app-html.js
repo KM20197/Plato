@@ -69,12 +69,32 @@ let moduloDesejado = (urlParams.get('modulo') || '').trim();
 let estado = {
   token: sessionStorage.getItem('platao_token'),
   turma: sessionStorage.getItem('platao_turma') || '',
-  codigoKey: sessionStorage.getItem('platao_codigo_key') || '',
+  idPublico: sessionStorage.getItem('platao_id_publico') || '',
 };
 
+// Item 9: limpa chaves antigas de rascunho que usavam código em vez de id_publico
+try {
+  sessionStorage.removeItem('platao_codigo_key');
+  for (let i = localStorage.length - 1; i >= 0; i--) {
+    const k = localStorage.key(i);
+    if (k && k.startsWith('platao_draft:') && !k.startsWith('platao_draft:v2:')) {
+      localStorage.removeItem(k);
+    }
+  }
+} catch {}
+
 function draftKey(questaoId, etapa) {
-  const who = estado.codigoKey || estado.turma || 'anon';
-  return 'platao_draft:' + who + ':' + questaoId + ':' + etapa;
+  const who = estado.idPublico || 'anon';
+  return 'platao_draft:v2:' + who + ':' + questaoId + ':' + etapa;
+}
+
+function limparTodosRascunhos() {
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('platao_draft:')) localStorage.removeItem(k);
+    }
+  } catch {}
 }
 
 function salvarDraft(questaoId, etapa, dados) {
@@ -94,8 +114,9 @@ function limparDraft(questaoId, etapa) {
 
 function sair() {
   clearInterval(timerId);
+  limparTodosRascunhos();
   sessionStorage.clear();
-  estado = { token: null, turma: '', codigoKey: '' };
+  estado = { token: null, turma: '', idPublico: '' };
   renderLogin();
 }
 btnSair.addEventListener('click', sair);
@@ -150,10 +171,10 @@ function renderLogin() {
     }
     try {
       const res = await api('/api/entrar', { method: 'POST', body: JSON.stringify({ codigo: codigoVal, aceite_privacidade: true }) });
-      estado.token = res.token; estado.turma = res.turma; estado.codigoKey = codigoVal.toUpperCase();
+      estado.token = res.token; estado.turma = res.turma; estado.idPublico = res.id_publico || '';
       sessionStorage.setItem('platao_token', res.token);
       sessionStorage.setItem('platao_turma', res.turma);
-      sessionStorage.setItem('platao_codigo_key', estado.codigoKey);
+      sessionStorage.setItem('platao_id_publico', estado.idPublico);
       renderModulos();
     } catch (err) { $('#msg').textContent = err.message; }
   };
@@ -409,7 +430,9 @@ function renderConfronto(moduloId, d) {
     }
   };
 
-  iniciarCronometro(d.expira_em, () => enviarReplica(true));
+  // Item 9: na etapa de réplica, o cronômetro conta a tolerância de 60s e não abre bloqueado.
+  const expiraReplica = d.expira_em ? new Date(Date.parse(d.expira_em) + 60000).toISOString() : d.expira_em;
+  iniciarCronometro(expiraReplica, () => enviarReplica(true));
   $('#fRep').onsubmit = (e) => { e.preventDefault(); enviarReplica(false); };
 }
 
