@@ -143,12 +143,25 @@ async function verificarCloudflareAccessJwt(request, env) {
   }
 }
 
-async function autenticarAdmin(request, env) {
+function bearerAdminValido(request, env) {
   const esperado = env.ADMIN_TOKEN ? `Bearer ${env.ADMIN_TOKEN}` : '';
-  if (esperado && tokenIgual(request.headers.get('Authorization') ?? '', esperado)) {
+  return Boolean(esperado && tokenIgual(request.headers.get('Authorization') ?? '', esperado));
+}
+
+async function autenticarAdmin(request, env) {
+  if (bearerAdminValido(request, env)) {
     return true;
   }
   return await verificarCloudflareAccessJwt(request, env);
+}
+
+// Item 7: CSRF em mutações de /api/admin/* e /api/publicar sem Bearer válido
+function verificarCsrfAdmin(request, env, url) {
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) return true;
+  if (bearerAdminValido(request, env)) return true;
+  const origin = request.headers.get('Origin') ?? '';
+  const ct = (request.headers.get('Content-Type') ?? '').toLowerCase();
+  return origin === url.origin && ct.startsWith('application/json');
 }
 
 async function ordemAlternativas(codigoHash, questaoId, letrasPresentes = LETRAS) {
@@ -187,6 +200,7 @@ export default {
     if (path === '/api/publicar') {
       if (method !== 'POST') return resposta(405, { erro: 'Use POST.' });
       if (!(await autenticarAdmin(request, env))) return resposta(401, { erro: 'Token inválido.' });
+      if (!verificarCsrfAdmin(request, env, url)) return resposta(403, { erro: 'Requisição bloqueada pela proteção CSRF (Origin/Content-Type inválidos).' });
       let dados;
       try { dados = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
       const erros = validarModulo(dados);
@@ -205,6 +219,7 @@ export default {
 
     if (path.startsWith('/api/admin/')) {
       if (!(await autenticarAdmin(request, env))) return resposta(401, { erro: 'Autenticação administrativa necessária.' });
+      if (!verificarCsrfAdmin(request, env, url)) return resposta(403, { erro: 'Requisição bloqueada pela proteção CSRF (Origin/Content-Type inválidos).' });
 
       if (path === '/api/admin/codigos' && method === 'POST') return await cadastrarCodigos(request, env);
       if (path === '/api/admin/resumo' && method === 'GET') return await obterResumoPainel(env, url);
