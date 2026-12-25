@@ -117,13 +117,29 @@ export async function cadastrarCodigos(request, env) {
 
   const { n: totalTurmaAtual } = await db.prepare('SELECT COUNT(*) AS n FROM codigos WHERE turma = ?').bind(turma).first();
   const { n: totalSemestreAtual } = await db.prepare('SELECT COUNT(*) AS n FROM codigos').first();
-  const { results: existentesRows } = await db.prepare('SELECT hash FROM codigos').all();
-  const existentesSet = new Set(existentesRows.map((r) => r.hash));
-
-  let novos = 0;
-  for (const h of registrosUnicos.keys()) {
-    if (!existentesSet.has(h)) novos++;
+  const { results: existentesRows } = await db.prepare('SELECT hash, hash_acesso, turma, id_publico FROM codigos').all();
+  const existentesMap = new Map();
+  for (const r of existentesRows) {
+    existentesMap.set(r.hash, r);
+    if (r.hash_acesso) existentesMap.set(r.hash_acesso, r);
   }
+
+  // Item 5: conflito com código ou hash já existente (em hash ou hash_acesso) retorna 409 e não grava nada.
+  const conflitos = [];
+  for (const h of registrosUnicos.keys()) {
+    const ex = existentesMap.get(h);
+    if (ex) {
+      conflitos.push({ hash_prefixo: h.slice(0, 10), turma_existente: ex.turma, id_publico: ex.id_publico || null });
+    }
+  }
+  if (conflitos.length) {
+    return resposta(409, {
+      erro: `${conflitos.length} código(s)/hash(es) já existe(m) no banco. Nenhum registro do lote foi gravado.`,
+      conflitos,
+    });
+  }
+
+  const novos = registrosUnicos.size;
 
   if (!forcar && (Number(totalTurmaAtual) + novos > maxTurma)) {
     return resposta(400, {
@@ -142,16 +158,22 @@ export async function cadastrarCodigos(request, env) {
     });
   }
 
+  const gerarIdPublico = () => {
+    const arr = new Uint8Array(4);
+    crypto.getRandomValues(arr);
+    return 'EST-' + [...arr].map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+  };
+
   const cmds = [];
+  const criados = [];
   for (const reg of registrosUnicos.values()) {
+    const idPublico = gerarIdPublico();
+    criados.push({ hash: reg.hash, id_publico: idPublico });
     cmds.push(
       db.prepare(
-        `INSERT INTO codigos (hash, turma, codigo_exibicao, nome_aluno, email_aluno) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(hash) DO UPDATE SET
-           codigo_exibicao = COALESCE(excluded.codigo_exibicao, codigos.codigo_exibicao),
-           nome_aluno = COALESCE(excluded.nome_aluno, codigos.nome_aluno),
-           email_aluno = COALESCE(excluded.email_aluno, codigos.email_aluno)`
-      ).bind(reg.hash, turma, reg.codigo_exibicao, reg.nome_aluno, reg.email_aluno)
+        `INSERT INTO codigos (hash, hash_acesso, id_publico, turma, codigo_exibicao, nome_aluno, email_aluno, sessao_rev)
+         VALUES (?, ?, ?, ?, NULL, ?, ?, 0)`
+      ).bind(reg.hash, reg.hash, idPublico, turma, reg.nome_aluno, reg.email_aluno)
     );
   }
   await db.batch(cmds);
@@ -166,13 +188,26 @@ export async function cadastrarCodigos(request, env) {
     turma,
     recebidos: registrosUnicos.size,
     novos,
-    ja_existiam: registrosUnicos.size - novos,
+    ja_existiam: 0,
+    criados,
     total_turma: novoTotalTurma,
     total_semestre: novoTotalSemestre,
     limite_turma: maxTurma,
     limite_semestre: maxSemestre,
     aviso,
   });
+}
+
+export async function editarAluno(request, db, idPublico) {
+  let b;
+  try { b = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
+  const reg = await db.prepare('SELECT hash, id_publico, turma, nome_aluno, email_aluno FROM codigos WHERE id_publico = ?').bind(idPublico).first();
+  if (!reg) return resposta(404, { erro: 'Estudante não encontrado.' });
+  const nome = b?.nome_aluno !== undefined ? String(b.nome_aluno ?? '').trim().slice(0, 120) : reg.nome_aluno;
+  const email = b?.email_aluno !== undefined ? String(b.email_aluno ?? '').trim().slice(0, 160) : reg.email_aluno;
+  await db.prepare('UPDATE codigos SET nome_aluno = ?, email_aluno = ? WHERE id_publico = ?')
+    .bind(nome || null, email || null, idPublico).run();
+  return resposta(200, { ok: true, id_publico: idPublico, nome_aluno: nome || '', email_aluno: email || '' });
 }
 
 export async function obterResumoPainel(env, url) {

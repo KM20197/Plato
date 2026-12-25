@@ -7,6 +7,7 @@ import {
   arquivarModulo,
   cadastrarCodigos,
   definirPrazoModulo,
+  editarAluno,
   exportarNotasCsv,
   exportarNotasJson,
   listarExcecoes,
@@ -223,6 +224,8 @@ export default {
         const resumo = await processarFila(env, { limiteLote });
         return resposta(200, resumo);
       }
+      const mEditAl = /^\/api\/admin\/alunos\/(EST-[A-F0-9]{8})$/i.exec(path);
+      if (mEditAl && (method === 'PATCH' || method === 'POST')) return await editarAluno(request, env.DB, mEditAl[1].toUpperCase());
       const mArq = /^\/api\/admin\/modulos\/([a-z0-9-]+)\/arquivar$/.exec(path);
       if (mArq && method === 'POST') return await arquivarModulo(request, env.DB, mArq[1]);
       const mPrazo = /^\/api\/admin\/modulos\/([a-z0-9-]+)\/prazo$/.exec(path);
