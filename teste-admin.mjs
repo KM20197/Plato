@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { csvCell, dataIsoRealValida, gerarCsv, obterLimitesTurma, obterStatusLgpd, obterStatusLgpdAsync, salvarFimSemestre } from './src/admin.js';
+import { calcularMediasGerais, csvCell, dataIsoRealValida, gerarCsv, obterLimitesTurma, obterStatusLgpd, obterStatusLgpdAsync, salvarFimSemestre } from './src/admin.js';
 import { APP_HTML } from './src/app-html.js';
 import { ADMIN_HTML } from './src/admin-html.js';
 
@@ -93,6 +93,37 @@ caso('tela do aluno tem texto curto no checkbox, modal art. 9º e sem onclick in
   assert.ok(ADMIN_HTML.includes('id="btnLgpdBadge"'));
   assert.ok(ADMIN_HTML.includes('id="inpFimSemestre"'));
   assert.ok(!ADMIN_HTML.includes('id="lgpdAlerta"'));
+});
+
+caso('calcularMediasGerais agrega 15 módulos em no máximo 2 consultas SQL', async () => {
+  let queries = 0;
+  const mockDb = {
+    prepare(sql) {
+      queries++;
+      return {
+        bind() { return this; },
+        async all() {
+          if (sql.includes('FROM codigos c') && sql.includes('total_modulos')) {
+            return { results: [{ hash: 'h1', turma: 'T1', id_publico: 'EST-AAAAAAAA', nome_aluno: 'Ana', email_aluno: 'ana@ufba.br', total_modulos: 15 }] };
+          }
+          const rows = Array.from({ length: 15 }, (_, i) => ({
+            codigo_hash: 'h1',
+            modulo_id: `m-${i + 1}`,
+            pendentes: 0,
+            excecoes: 0,
+            soma_nota: 400,
+            total_questoes: 5,
+          }));
+          return { results: rows };
+        },
+      };
+    },
+  };
+  const medias = await calcularMediasGerais(mockDb, '');
+  assert.equal(queries, 2);
+  assert.equal(medias.length, 1);
+  assert.equal(medias[0].media_geral, 80);
+  assert.equal(medias[0].status, 'consolidado');
 });
 
 console.log('falhas (teste-admin):', falhas);

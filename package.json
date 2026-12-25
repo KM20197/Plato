@@ -1,6 +1,6 @@
 {
   "name": "platao-tutor",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Platão — Tutor Socrático de Decisões em Administração (Cloudflare Workers + D1 + Workers AI)",
   "type": "module",
   "license": "MIT",

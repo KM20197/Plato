@@ -5,6 +5,9 @@ export const ADMIN_HTML = `<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#1b365d">
 <title>Platão — Painel do Docente</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+<link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png">
 <style>
   :root {
     --navy:#1b365d; --teal:#2a6f7b; --bg:#f4f6f9; --card:#fff;

@@ -5,6 +5,10 @@ export const MANIFEST_JSON = JSON.stringify({
   display: 'standalone',
   background_color: '#eaf4ee',
   theme_color: '#1f6f54',
+  icons: [
+    { src: '/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
+    { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
+  ],
 });
 
 export const APP_HTML = `<!doctype html>
@@ -14,6 +18,8 @@ export const APP_HTML = `<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#1f6f54">
 <link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+<link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png">
 <title>Platão — Tutor de Decisões</title>
 <style>
   :root { --primary:#1f6f54; --primary-dark:#17553f; --bg:#eaf4ee; --card:#ffffff; --txt:#162b22; --muted:#486357; --bd:#cfe3d7; --soft:#e3f1e9; --warn:#9a5b13; --err:#b42318; --ok:#157347; }

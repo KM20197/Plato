@@ -3,27 +3,31 @@
 Todas as mudanças relevantes deste projeto são documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o versionamento segue [Semantic Versioning](https://semver.org/).
 
-## [1.1.0] — 2026-12-24
+## [1.1.0] — 2026-12-25
 ### Adicionado
-- Feedback formativo imediato (`feedback_formativo`) disparado via `ctx.waitUntil(...)` ao concluir a Etapa 2, sem revelar gabarito antes de `fecha_em`.
+- Migrações versionadas em `migrations/` (`0001_baseline.sql` a `0004_prompt_c.sql`) via `wrangler d1 migrations`.
+- Separação de `hash` (imutável) e `hash_acesso` (regenerável) em `codigos`, com códigos gerados exclusivamente no navegador e `id_publico` (`EST-...`) em telas e CSVs.
+- Proteção CSRF (`Origin` + `Content-Type: application/json`), rate limit por HMAC de IP no login (`429` após 100 falhas/15 min), reserva atômica anti-corrida com lease de 2 min e `SESSION_SECRET` estrito (sem fallback para `ADMIN_TOKEN`).
+- Calibração científica cega por `lote_id` (`calibracao_docente_cega.csv` e `calibracao_ia_chave.csv`) com validação pareada no `scripts/calcular-kappa.mjs`.
+- Coluna `resposta_docente` obrigatória ao resolver contestação, paginação por aluno no `/admin` (`page`, `pageSize=50`), Modo Econômico de confronto por módulo, uso real de tokens/neurons (`@cf/google/gemma-4-26b-a4b-it`), locking paralelo `status_ia`/`ia_lock_em` (5 min) e auditoria `log_admin`.
+- Conformidade LGPD (art. 9º): endpoint `GET /api/privacidade`, aviso curto com modal acessível na tela do estudante, badge compacto no cabeçalho do `/admin`, `FIM_SEMESTRE` editável em `configuracoes` (com fallback para `env.FIM_SEMESTRE`) e exclusão/edição individual de aluno em transação única.
+- Ícones PWA PNG `192×192` e `512×512`, CSP com `nonce` por requisição (`script-src 'nonce-...'`, sem `'unsafe-inline'` para scripts), `frame-ancestors 'none'`, `base-uri 'none'`, `form-action 'self'` e cabeçalhos `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy` e `Permissions-Policy`.
+- Cálculo agregado da média geral em no máximo 2 consultas SQL (`calcularMediasGerais`).
+- Feedback formativo imediato (`feedback_formativo`) disparado via `ctx.waitUntil(...)` ao concluir a Etapa 2, sem revelar nota, rubrica, feedback ou gabarito antes de `fecha_em`.
 - Tema claro verde na interface do estudante (`#eaf4ee`, `#ffffff`, `#cfe3d7`, `#162b22`, `#1f6f54`).
-- Endpoint `POST /api/admin/excecoes/:tentativaId/reprocessar` e botão **Reprocessar com IA**.
-- Endpoint `POST /api/admin/excecoes/validar-todas` e botão **Validar todas as contestações** com confirmação.
-- Tabela agrupada por código do estudante em **Exceções e Contestações** (detalhes abertos somente ao clicar no código).
-- Opção B de exportação única para Google Classroom (`formato=classroom`) com colunas `nome_aluno`, `email_aluno` e `codigo_exibicao` em `codigos` (`migracao-etapa5.sql`).
-- Script `scripts/calcular-kappa.mjs` para cálculo do kappa ponderado quadrático de Cohen (Etapa 5).
-- `THIRD_PARTY_NOTICES.md`, `CHANGELOG.md`, `CONTRIBUTING.md` e workflow de CI no GitHub Actions.
+- Botões **Validar exceções técnicas (N)** e **Reprocessar pendentes com IA (N)**, e tabela agrupada por estudante em **Exceções e Contestações**.
+- `THIRD_PARTY_NOTICES.md`, `CHANGELOG.md`, `CONTRIBUTING.md` e workflow de CI no GitHub Actions com E2E em clone limpo.
 
 ### Alterado
 - Mínimo da réplica alterado de 80 para 3 caracteres no frontend, na API e no prompt do avaliador.
-- Na Etapa 2 (**Confronto**), o bloco **Questionamento do Platão** foi reposicionado abaixo do enunciado e das alternativas de *Sua decisão final*.
-- Avaliador IA (`src/avaliador.js`) endurecido: `max_tokens: 1200`, remoção de `<thought>`/`<think>`, suporte a `reasoning_content`, `response_format: { type: 'json_object' }` com retry automático, conversão de níveis string e truncamento de trechos longos.
-- Documentação e aviso de ciência (LGPD) alinhados com a Opção B e réplica de 3 a 800 caracteres.
+- `GEMINI_PLANO_PAGO=true` exigido para habilitar fallback Gemini (padrão desativado).
+- `fecha_em` obrigatório na publicação e bloqueado para alteração após o vencimento.
+- `CITATION.cff`, `.zenodo.json` e `LICENSE` atualizados com nome completo (`Ricardo Coutinho Mello`) e versão `1.1.0`.
 
 ### Corrigido
+- Bloqueio total de notas, rubrica, trajetória, feedback e gabarito antes de `fecha_em`.
+- Resposta `500` em JSON genérico sem detalhes internos em erros inesperados no Worker.
 - Removidos atributos HTML5 nativos (`minlength`/`required`) em `src/app-html.js` para eliminar tooltips em inglês no Chrome/Edge.
-- Corrigidas expressões regulares escapadas em template literal em `src/admin-html.js`.
-- Adicionado import ausente de `CRITERIOS_RUBRICA` em `src/worker.js`.
 
 ## [1.0.0] — 2026-12-24
 ### Adicionado
