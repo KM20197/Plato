@@ -145,16 +145,27 @@ function renderLogin() {
       <p class="muted">Informe o código individual fornecido pelo docente. Em computadores do laboratório, clique sempre em <strong>Sair e limpar sessão</strong> ao finalizar.</p>
       <form id="fLogin" novalidate>
         <label><strong>Código da disciplina</strong><br><input id="codigo" type="text" autocomplete="off" placeholder="Ex.: ADM-2026-042"></label>
-        <div class="callout" style="font-size:.9rem">
+        <div class="callout" style="font-size:.88rem">
           <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer">
             <input id="aceite" type="checkbox" style="margin-top:4px">
-            <span>Estou ciente de que este sistema utiliza código individual protegido por hash SHA-256 (LGPD — nenhum identificador pessoal é enviado aos modelos de IA), que não devo escrever dados pessoais nas justificativas e que minhas respostas serão pré-avaliadas por IA com feedback formativo imediato e direito de contestação em 7 dias.</span>
+            <span>Estou ciente do <strong>Aviso de Privacidade (LGPD, art. 9º)</strong>: os dados tratados são nome, e-mail, respostas, telemetria de uso e IP em forma de HMAC (o código de acesso é armazenado apenas como hash SHA-256), para fins de avaliação formativa e condução das atividades acadêmicas, mediante processamento automatizado com revisão docente e direito de contestação em 7 dias após o encerramento do módulo. O processamento utiliza infraestrutura Cloudflare (e Google Gemini apenas se ativado no plano pago), podendo envolver transferência internacional de dados, conforme os termos vigentes dos provedores. Retenção por 12 meses após o fim do semestre (<span id="lgpdFimSemestre">a definir</span>). Direitos do titular (art. 18 da LGPD: acesso, correção e exclusão) podem ser exercidos junto ao controlador (<span id="lgpdInfo">a definir pela instituição</span>). Base legal definida pela instituição (<span id="lgpdBaseLegal">a definir</span>). Não escreva dados pessoais de terceiros nas justificativas.</span>
           </label>
         </div>
         <button type="submit">Entrar</button>
         <div id="msg" class="err"></div>
       </form>
     </section>\`;
+  fetch('/api/privacidade').then((r) => r.ok ? r.json() : null).then((p) => {
+    if (!p) return;
+    const elInfo = $('#lgpdInfo');
+    if (elInfo && (p.controlador || p.contato)) {
+      elInfo.textContent = [p.controlador, p.contato].filter(Boolean).join(' · ');
+    }
+    const elBase = $('#lgpdBaseLegal');
+    if (elBase && p.base_legal) elBase.textContent = p.base_legal;
+    const elFim = $('#lgpdFimSemestre');
+    if (elFim && p.fim_semestre) elFim.textContent = new Date(p.fim_semestre).toLocaleDateString('pt-BR');
+  }).catch(() => {});
   $('#fLogin').onsubmit = async (e) => {
     e.preventDefault();
     $('#msg').textContent = '';

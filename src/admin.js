@@ -198,6 +198,72 @@ export async function cadastrarCodigos(request, env) {
   });
 }
 
+export function obterStatusLgpd(env) {
+  const controlador = String(env?.CONTROLADOR_LGPD ?? '').trim();
+  const contato = String(env?.CONTATO_LGPD ?? '').trim();
+  const baseLegal = String(env?.BASE_LEGAL_LGPD ?? '').trim();
+  const fimSemestre = String(env?.FIM_SEMESTRE ?? '').trim();
+  const faltando = [];
+  if (!controlador) faltando.push('CONTROLADOR_LGPD');
+  if (!contato) faltando.push('CONTATO_LGPD');
+  if (!baseLegal) faltando.push('BASE_LEGAL_LGPD');
+  if (!fimSemestre || Number.isNaN(Date.parse(fimSemestre))) faltando.push('FIM_SEMESTRE');
+
+  let retencaoLimite = null;
+  let retencaoVencida = false;
+  if (fimSemestre && !Number.isNaN(Date.parse(fimSemestre))) {
+    const dt = new Date(fimSemestre);
+    dt.setUTCMonth(dt.getUTCMonth() + 12);
+    retencaoLimite = dt.toISOString();
+    retencaoVencida = Date.now() > dt.getTime();
+  }
+
+  return {
+    controlador: controlador || null,
+    contato: contato || null,
+    base_legal: baseLegal || null,
+    fim_semestre: fimSemestre && !Number.isNaN(Date.parse(fimSemestre)) ? fimSemestre : null,
+    retencao_limite: retencaoLimite,
+    retencao_vencida: retencaoVencida,
+    gemini_ativo: String(env?.GEMINI_PLANO_PAGO ?? '').trim() === 'true',
+    faltando,
+  };
+}
+
+export async function excluirAluno(db, idPublico) {
+  const reg = await db.prepare('SELECT hash, id_publico, turma FROM codigos WHERE id_publico = ?').bind(idPublico).first();
+  if (!reg) return resposta(404, { erro: 'Estudante não encontrado.' });
+
+  const results = await db.batch([
+    db.prepare(
+      `DELETE FROM calibracao_amostras WHERE tentativa_id IN (
+        SELECT id FROM tentativas WHERE codigo_hash = ?
+      )`
+    ).bind(reg.hash),
+    db.prepare(
+      `DELETE FROM avaliacoes WHERE tentativa_id IN (
+        SELECT id FROM tentativas WHERE codigo_hash = ?
+      )`
+    ).bind(reg.hash),
+    db.prepare('DELETE FROM tentativas WHERE codigo_hash = ?').bind(reg.hash),
+    db.prepare('DELETE FROM sessoes_modulo WHERE codigo_hash = ?').bind(reg.hash),
+    db.prepare('DELETE FROM codigos WHERE hash = ?').bind(reg.hash),
+  ]);
+  const ch = (i) => Number(results[i]?.meta?.changes ?? 0);
+  return resposta(200, {
+    ok: true,
+    id_publico: reg.id_publico,
+    turma: reg.turma,
+    apagados: {
+      calibracao_amostras: ch(0),
+      avaliacoes: ch(1),
+      tentativas: ch(2),
+      sessoes_modulo: ch(3),
+      codigos: ch(4),
+    },
+  });
+}
+
 export async function editarAluno(request, db, idPublico) {
   let b;
   try { b = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
@@ -537,6 +603,7 @@ export async function obterResumoPainel(env, url) {
       max_alunos_semestre: maxSemestre,
       total_codigos_semestre: Number(totalCodigosSemestre),
     },
+    lgpd: obterStatusLgpd(env),
     modulos,
     turmas,
     fila: {

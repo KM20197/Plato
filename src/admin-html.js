@@ -108,6 +108,7 @@ export const ADMIN_HTML = `<!doctype html>
     </nav>
 
     <div id="globalMsg"></div>
+    <div id="lgpdAlerta"></div>
 
     <div id="tab-resumo">
       <div class="card">
@@ -515,6 +516,17 @@ $('#filtTurma').onchange = carregarResumo;
 
 function renderResumo(d) {
   preencherSelects(d);
+  const elLgpd = $('#lgpdAlerta');
+  if (elLgpd && d.lgpd) {
+    const msgs = [];
+    if (Array.isArray(d.lgpd.faltando) && d.lgpd.faltando.length) {
+      msgs.push('<div class="msg-warn" style="margin-bottom:10px"><strong>Configuração LGPD incompleta:</strong> defina as variáveis de ambiente <code>' + d.lgpd.faltando.map(esc).join('</code>, <code>') + '</code> no Worker para completar o aviso do art. 9º da LGPD.</div>');
+    }
+    if (d.lgpd.retencao_vencida) {
+      msgs.push('<div class="msg-err" style="margin-bottom:10px"><strong>Prazo de retenção vencido</strong> (12 meses após o fim do semestre ' + esc(new Date(d.lgpd.fim_semestre).toLocaleDateString('pt-BR')) + '). Nenhum dado foi apagado automaticamente. Acesse a aba <strong>Apagar Respostas</strong> para excluir a turma manualmente.</div>');
+    }
+    elLgpd.innerHTML = msgs.join('');
+  }
   const sit = d.fila.situacoes || {};
   const uso = d.fila.uso_ia_hoje || { chamadas: 0, neurons_estimados: 0, limite_total: 9500 };
   const pctUso = Math.min(100, Math.round((uso.neurons_estimados / Math.max(1, uso.limite_total)) * 100));
@@ -1004,7 +1016,9 @@ async function carregarRevisao() {
         : (g.pendentes > 0 ? '<span class="badge warn">Pendente</span>' : '<span class="badge ok">Validada</span>');
       const acaoIA = g.elegiveisIA.length
         ? '<button type="button" class="sec" data-rep-cod="' + esc(g.codigo) + '" style="padding:4px 9px;font-size:.82rem">Reprocessar IA (' + g.elegiveisIA.length + ')</button>'
-        : '<span class="muted">—</span>';
+        : '';
+      const acaoEdit = '<button type="button" class="sec" data-edit-cod="' + esc(g.codigo) + '" data-edit-nome="' + esc(g.nome_aluno) + '" data-edit-email="' + esc(g.email_aluno) + '" style="padding:4px 8px;font-size:.8rem;margin-left:4px">Editar</button>';
+      const acaoDel = '<button type="button" class="danger" data-del-cod="' + esc(g.codigo) + '" style="padding:4px 8px;font-size:.8rem;margin-left:4px">Excluir</button>';
       return \`<tr>
         <td><button type="button" class="sec" data-sel-cod="\${esc(g.codigo)}" style="padding:5px 10px;font-size:.84rem"><span class="mono">\${esc(g.codigo)}</span></button></td>
         <td>\${esc(ident)}</td>
@@ -1012,9 +1026,37 @@ async function carregarRevisao() {
         <td>\${g.excecoes}</td>
         <td>\${g.contestacoes}</td>
         <td>\${statusBadge}</td>
-        <td>\${acaoIA}</td>
+        <td>\${acaoIA}\${acaoEdit}\${acaoDel}</td>
       </tr>\`;
     }).join('');
+
+    tbody.querySelectorAll('[data-edit-cod]').forEach((b) => {
+      b.onclick = async () => {
+        const cod = b.dataset.editCod;
+        const nome = prompt('Novo nome do estudante (' + cod + '):', b.dataset.editNome || '');
+        if (nome === null) return;
+        const email = prompt('Novo e-mail do estudante (' + cod + '):', b.dataset.editEmail || '');
+        if (email === null) return;
+        try {
+          await api('/api/admin/alunos/' + encodeURIComponent(cod), {
+            method: 'PATCH', body: JSON.stringify({ nome_aluno: nome, email_aluno: email }),
+          });
+          await carregarRevisao();
+        } catch (err) { alert(err.message); }
+      };
+    });
+
+    tbody.querySelectorAll('[data-del-cod]').forEach((b) => {
+      b.onclick = async () => {
+        const cod = b.dataset.delCod;
+        if (!confirm('Excluir definitivamente o estudante ' + cod + ' e TODAS as suas respostas, avaliações e amostras de calibração? (LGPD art. 18 — ação irreversível)')) return;
+        try {
+          await api('/api/admin/alunos/' + encodeURIComponent(cod), { method: 'DELETE' });
+          await carregarResumo();
+          await carregarRevisao();
+        } catch (err) { alert(err.message); }
+      };
+    });
 
     tbody.querySelectorAll('[data-sel-cod]').forEach((b) => {
       b.onclick = () => {

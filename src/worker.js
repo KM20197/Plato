@@ -9,12 +9,14 @@ import {
   cadastrarCodigos,
   definirPrazoModulo,
   editarAluno,
+  excluirAluno,
   exportarCalibracaoLote,
   exportarNotasCsv,
   exportarNotasJson,
   gerarLoteCalibracao,
   listarExcecoes,
   obterResumoPainel,
+  obterStatusLgpd,
   regenerarCodigoAluno,
   regenerarCodigosTurma,
   validarTentativaDocente,
@@ -203,6 +205,18 @@ export default {
     if (method === 'GET' && path === '/manifest.webmanifest') {
       return new Response(MANIFEST_JSON, { headers: { 'Content-Type': 'application/manifest+json; charset=utf-8' } });
     }
+    if (method === 'GET' && path === '/api/privacidade') {
+      const lgpd = obterStatusLgpd(env);
+      return resposta(200, {
+        controlador: lgpd.controlador,
+        contato: lgpd.contato,
+        base_legal: lgpd.base_legal,
+        fim_semestre: lgpd.fim_semestre,
+        retencao_limite: lgpd.retencao_limite,
+        gemini_ativo: lgpd.gemini_ativo,
+        dados_tratados: ['nome', 'e-mail', 'respostas', 'telemetria', 'IP (HMAC)'],
+      });
+    }
 
     if (path === '/api/publicar') {
       if (method !== 'POST') return resposta(405, { erro: 'Use POST.' });
@@ -262,6 +276,7 @@ export default {
       if (mRegTurma && method === 'POST') return await regenerarCodigosTurma(request, env.DB, decodeURIComponent(mRegTurma[1]));
       const mEditAl = /^\/api\/admin\/alunos\/(EST-[A-F0-9]{8})$/i.exec(path);
       if (mEditAl && (method === 'PATCH' || method === 'POST')) return await editarAluno(request, env.DB, mEditAl[1].toUpperCase());
+      if (mEditAl && method === 'DELETE') return await excluirAluno(env.DB, mEditAl[1].toUpperCase());
       const mEco = /^\/api\/admin\/modulos\/([a-z0-9-]+)\/modo-economico$/.exec(path);
       if (mEco && method === 'POST') return await alternarModoEconomico(request, env.DB, mEco[1]);
       const mArq = /^\/api\/admin\/modulos\/([a-z0-9-]+)\/arquivar$/.exec(path);
