@@ -967,8 +967,8 @@ export async function definirPrazoModulo(request, db, moduloId) {
   await db.batch([
     db.prepare('UPDATE modulos SET fecha_em = ? WHERE id = ? AND versao = ?').bind(novoIso, m.id, m.versao),
     db.prepare(
-      'INSERT INTO log_admin (entidade, entidade_id, acao, antes_json, depois_json) VALUES (?, ?, ?, ?, ?)'
-    ).bind('modulo', m.id, 'definir_prazo', JSON.stringify({ fecha_em: m.fecha_em }), JSON.stringify({ fecha_em: novoIso })),
+      'INSERT INTO log_admin (entidade, entidade_id, acao, dados_anteriores) VALUES (?, ?, ?, ?)'
+    ).bind('modulo', m.id, 'definir_prazo', JSON.stringify({ fecha_em: m.fecha_em, novo_fecha_em: novoIso })),
   ]);
   return resposta(200, { ok: true, modulo_id: m.id, versao: m.versao, fecha_em: novoIso });
 }
@@ -1087,8 +1087,8 @@ export async function editarTextosModulo(request, db, moduloId, detectarAvisosFn
   const snapshotDepois = { titulo: novoTitulo, questoes: qParaValidar };
   cmds.push(
     db.prepare(
-      'INSERT INTO log_admin (entidade, entidade_id, acao, antes_json, depois_json) VALUES (?, ?, ?, ?, ?)'
-    ).bind('modulo', m.id, 'editar_textos', JSON.stringify(snapshotAntes), JSON.stringify(snapshotDepois))
+      'INSERT INTO log_admin (entidade, entidade_id, acao, dados_anteriores) VALUES (?, ?, ?, ?)'
+    ).bind('modulo', m.id, 'editar_textos', JSON.stringify({ antes: snapshotAntes, depois: snapshotDepois }))
   );
   await db.batch(cmds);
 
