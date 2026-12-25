@@ -579,13 +579,34 @@ function renderResumo(d) {
     ? d.modulos.map((m) => \`<tr>
         <td class="mono">\${esc(m.id)} (v\${m.versao})</td>
         <td>\${esc(m.titulo)}</td>
-        <td>\${m.fecha_em ? new Date(m.fecha_em).toLocaleString('pt-BR') : 'Sem limite'}</td>
+        <td>\${m.fecha_em ? new Date(m.fecha_em).toLocaleString('pt-BR') : '<span class="badge warn">Sem prazo</span>'}
+          <button type="button" class="sec" data-prazo-mod="\${esc(m.id)}" data-prazo-atual="\${esc(m.fecha_em || '')}" style="padding:3px 7px;font-size:.76rem;margin-left:4px">Definir prazo</button>
+        </td>
         <td>\${m.sessoes_iniciadas}</td>
         <td>\${m.sessoes_concluidas}</td>
         <td>\${m.media_nota !== null && m.media_nota !== undefined ? Number(m.media_nota).toFixed(1) : '—'}</td>
         <td><button type="button" class="sec" data-qr-mod="\${esc(m.id)}" data-qr-tit="\${esc(m.titulo)}" style="padding:5px 9px;font-size:.82rem">QR Code</button></td>
       </tr>\`).join('')
     : '<tr><td colspan="7" class="muted">Nenhum módulo publicado.</td></tr>';
+
+  tbM.querySelectorAll('[data-prazo-mod]').forEach((b) => {
+    b.onclick = async () => {
+      const modId = b.dataset.prazoMod;
+      const atual = b.dataset.prazoAtual ? b.dataset.prazoAtual.slice(0, 16) : '';
+      const val = prompt('Informe o prazo final (fecha_em) em formato ISO ou AAAA-MM-DDTHH:MM (ex.: 2026-12-31T23:59):', atual);
+      if (!val) return;
+      const dt = new Date(val.trim());
+      if (isNaN(dt.getTime())) { alert('Data inválida.'); return; }
+      try {
+        await api('/api/admin/modulos/' + encodeURIComponent(modId) + '/prazo', {
+          method: 'POST', body: JSON.stringify({ fecha_em: dt.toISOString() }),
+        });
+        await carregarResumo();
+      } catch (err) {
+        alert(err.message);
+      }
+    };
+  });
 
   tbM.querySelectorAll('[data-qr-mod]').forEach((b) => {
     b.onclick = () => abrirQrModal(b.dataset.qrMod, b.dataset.qrTit);

@@ -413,21 +413,17 @@ function renderConfronto(moduloId, d) {
   $('#fRep').onsubmit = (e) => { e.preventDefault(); enviarReplica(false); };
 }
 
-async function renderProtocolo(d, moduloId) {
+async function renderProtocolo(d) {
   clearInterval(timerId);
-  const modId = moduloId || d.modulo_id || '';
   app.innerHTML = \`
     <section class="card">
       <span class="badge ok">Módulo concluído</span>
       <h2>Entrega registrada com sucesso</h2>
-      <p>Guarde ou copie o protocolo verificável abaixo caso precise comprovar a entrega no Google Classroom.</p>
+      <p>Guarde ou copie o protocolo verificável abaixo caso precise comprovar a entrega no Google Classroom. Notas, feedback formativo e gabarito serão liberados somente após o encerramento do prazo geral do módulo.</p>
       <p class="proto" id="protoTxt">\${esc(d.protocolo)}</p>
       <div class="row" style="margin-top:14px">
         <button id="btnCopiar" type="button">Copiar protocolo</button>
         <button class="sec" id="btnInicio" type="button">Voltar aos módulos</button>
-      </div>
-      <div id="statusFeedback" class="callout" style="margin-top:16px">
-        <strong>Avaliação imediata:</strong> finalizando a análise das suas justificativas…
       </div>
     </section>\`;
   $('#btnCopiar').onclick = async () => {
@@ -435,29 +431,6 @@ async function renderProtocolo(d, moduloId) {
     $('#btnCopiar').textContent = 'Protocolo copiado!';
   };
   $('#btnInicio').onclick = renderModulos;
-
-  if (!modId) return;
-  for (let tentativa = 0; tentativa < 6; tentativa++) {
-    try {
-      const r = await api('/api/modulos/' + encodeURIComponent(modId) + '/resultado');
-      if (r.liberado) {
-        renderResultadoHtml(modId, r);
-        return;
-      }
-      if (!r.em_processamento) {
-        const box = $('#statusFeedback');
-        if (box) box.innerHTML = '<strong>Status:</strong> ' + esc(r.mensagem || 'Aguardando revisão docente.');
-        return;
-      }
-    } catch {
-      return;
-    }
-    await new Promise((ok) => setTimeout(ok, 2500));
-  }
-  const box = $('#statusFeedback');
-  if (box) {
-    box.innerHTML = '<strong>Quase lá!</strong> Suas respostas ainda estão sendo processadas em segundo plano. Clique em <em>Ver protocolo / resultado</em> em alguns instantes.';
-  }
 }
 
 function renderResultadoHtml(moduloId, r) {
@@ -526,9 +499,13 @@ async function verResultado(moduloId) {
   try {
     const r = await api('/api/modulos/' + encodeURIComponent(moduloId) + '/resultado');
     if (!r.liberado) {
+      const liberaTxt = r.libera_em ? ('Liberação prevista em: ' + new Date(r.libera_em).toLocaleString('pt-BR')) : 'Aguardando definição de prazo pelo docente.';
+      const progressoTxt = (r.total_questoes !== undefined && r.respondidas !== undefined)
+        ? ('Questões enviadas: ' + r.respondidas + '/' + r.total_questoes) : '';
       app.innerHTML = \`<section class="card">
         <h2>\${esc(r.titulo)}</h2>
         <p class="muted">\${esc(r.mensagem)}</p>
+        <p class="muted">\${esc(liberaTxt)}\${progressoTxt ? ' · ' + esc(progressoTxt) : ''}</p>
         <p>Protocolo de entrega: <span class="proto">\${esc(r.protocolo)}</span></p>
         <button class="sec" id="voltar">Voltar</button>
       </section>\`;

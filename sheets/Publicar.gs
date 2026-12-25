@@ -139,6 +139,7 @@ function publicarModulo() {
   var abre, fecha;
   try { abre = data_(m.abre_em, false); fecha = data_(m.fecha_em, true); }
   catch (e) { return ui.alert(e.message); }
+  if (!fecha) return ui.alert('A coluna fecha_em é obrigatória para publicar o módulo.');
   var duracao = numero_(m.duracao_min);
   var payloadObj = {
     modulo: {

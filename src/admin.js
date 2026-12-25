@@ -576,6 +576,23 @@ export async function validarTodasContestacoes(db) {
   });
 }
 
+export async function definirPrazoModulo(request, db, moduloId) {
+  let b;
+  try { b = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
+  const fechaEm = typeof b?.fecha_em === 'string' ? b.fecha_em.trim() : '';
+  if (!fechaEm || Number.isNaN(Date.parse(fechaEm))) {
+    return resposta(400, { erro: 'Informe fecha_em como uma data ISO válida.' });
+  }
+  const m = await db.prepare('SELECT id, versao, abre_em FROM modulos WHERE id = ? AND ativo = 1').bind(moduloId).first();
+  if (!m) return resposta(404, { erro: 'Módulo ativo não encontrado.' });
+  if (m.abre_em && Date.parse(fechaEm) <= Date.parse(m.abre_em)) {
+    return resposta(400, { erro: 'fecha_em deve ser posterior a abre_em.' });
+  }
+  await db.prepare('UPDATE modulos SET fecha_em = ? WHERE id = ? AND versao = ?')
+    .bind(new Date(fechaEm).toISOString(), m.id, m.versao).run();
+  return resposta(200, { ok: true, modulo_id: m.id, versao: m.versao, fecha_em: new Date(fechaEm).toISOString() });
+}
+
 async function montarDadosNotasModulo(db, moduloId, turmaFiltro) {
   const m = await db.prepare('SELECT id, versao, titulo, abre_em, fecha_em FROM modulos WHERE id = ? AND ativo = 1').bind(moduloId).first();
   if (!m) return null;

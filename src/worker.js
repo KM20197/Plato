@@ -5,6 +5,7 @@ import { CRITERIOS_RUBRICA, processarFila, avaliarUmaTentativa, reprocessarTenta
 import {
   apagarRespostas,
   cadastrarCodigos,
+  definirPrazoModulo,
   exportarNotasCsv,
   exportarNotasJson,
   listarExcecoes,
@@ -210,6 +211,8 @@ export default {
         const resumo = await processarFila(env, { limiteLote });
         return resposta(200, resumo);
       }
+  const mPrazo = /^\/api\/admin\/modulos\/([a-z0-9-]+)\/prazo$/.exec(path);
+      if (mPrazo && method === 'POST') return await definirPrazoModulo(request, env.DB, mPrazo[1]);
       const mVal = /^\/api\/admin\/avaliacoes\/([a-zA-Z0-9_-]+)\/validar$/.exec(path);
       if (mVal && method === 'POST') return await validarTentativaDocente(request, env.DB, mVal[1]);
 
@@ -263,8 +266,13 @@ function validarModulo(d) {
   if (!/^[a-z0-9-]{1,40}$/.test(d?.modulo?.id ?? '')) erros.push('Id do módulo: use minúsculas, números e hífen.');
   if (!texto(d?.modulo?.titulo, 120)) erros.push('Título do módulo ausente.');
   const { abre_em: a1, fecha_em: f1, duracao_min: dur } = d?.modulo ?? {};
-  if ([a1, f1].some((x) => x && Number.isNaN(Date.parse(x)))) erros.push('Data inválida.');
-  if (a1 && f1 && Date.parse(f1) <= Date.parse(a1)) erros.push('fecha_em deve ser posterior a abre_em.');
+  if (!f1 || typeof f1 !== 'string' || Number.isNaN(Date.parse(f1))) {
+    erros.push('fecha_em é obrigatório e deve ser uma data ISO válida.');
+  }
+  if (a1 && Number.isNaN(Date.parse(a1))) erros.push('abre_em inválida.');
+  if (a1 && f1 && !Number.isNaN(Date.parse(a1)) && !Number.isNaN(Date.parse(f1)) && Date.parse(f1) <= Date.parse(a1)) {
+    erros.push('fecha_em deve ser posterior a abre_em.');
+  }
   const durNum = dur === undefined || dur === null ? 50 : dur;
   if (!Number.isInteger(durNum) || durNum < 10 || durNum > 240) erros.push('duracao_min deve ser inteiro entre 10 e 240.');
   const qs = Array.isArray(d?.questoes) ? d.questoes : [];
@@ -598,7 +606,30 @@ async function consultarResultado(db, sessao, moduloId) {
   if (!ses?.concluido_em) return resposta(403, { erro: 'Módulo ainda não concluído.' });
 
   const agora = Date.now();
-  const gabaritoLiberado = Boolean(m.fecha_em && agora >= Date.parse(m.fecha_em));
+  const prazoEncerrado = Boolean(m.fecha_em && agora >= Date.parse(m.fecha_em));
+
+  // Item 1: Antes de fecha_em, NENHUMA rota do aluno devolve nota, pontos, níveis, trechos, trajetória, gabarito, feedback ou observação.
+  if (!prazoEncerrado) {
+    const { n: totalQ } = await db.prepare('SELECT COUNT(*) AS n FROM questoes WHERE modulo_id = ? AND versao = ?').bind(m.id, m.versao).first();
+    const { n: respQ } = await db.prepare(
+      `SELECT COUNT(*) AS n FROM tentativas t JOIN questoes q ON q.id = t.questao_id
+       WHERE t.codigo_hash = ? AND q.modulo_id = ? AND q.versao = ? AND t.situacao != 'confronto'`
+    ).bind(sessao.hash, m.id, m.versao).first();
+    return resposta(200, {
+      liberado: false,
+      titulo: m.titulo,
+      protocolo: ses.protocolo,
+      respondidas: Number(respQ || 0),
+      total_questoes: Number(totalQ || 0),
+      fecha_em: m.fecha_em || null,
+      libera_em: m.fecha_em || null,
+      mensagem: m.fecha_em
+        ? 'Envio confirmado. Notas, rubrica, feedback e gabarito serão liberados após o encerramento do prazo.'
+        : 'Envio confirmado. Aguardando definição de prazo pelo docente para liberação de notas e gabarito.',
+    });
+  }
+
+  const gabaritoLiberado = true;
 
   const { results } = await db.prepare(
     `SELECT t.id AS tentativa_id, t.questao_id, t.escolha_inicial, t.escolha_final, t.situacao,
@@ -622,13 +653,14 @@ async function consultarResultado(db, sessao, moduloId) {
   if (!todasAvaliadas) {
     return resposta(200, {
       liberado: false,
-      em_processamento: pendentes > 0,
-      pendentes,
-      gabarito_liberado: false,
       titulo: m.titulo,
       protocolo: ses.protocolo,
+      respondidas: results.length,
+      total_questoes: results.length,
+      fecha_em: m.fecha_em,
+      libera_em: m.fecha_em,
       mensagem: pendentes > 0
-        ? 'Finalizando a avaliação das suas respostas. Aguarde alguns segundos…'
+        ? 'Suas respostas ainda estão em avaliação. Volte em breve.'
         : 'Suas justificativas estão em revisão docente. Volte em breve.',
     });
   }
@@ -640,8 +672,9 @@ async function consultarResultado(db, sessao, moduloId) {
     else if (r.valor_inicial < 100 && r.valor_final > r.valor_inicial) trajetoria = 'Aprendizagem mediada (aprimorou após confronto)';
     else if (r.valor_inicial === 100 && r.valor_final < 100) trajetoria = 'Recuo sob pressão (alterou acerto inicial)';
 
-    const refData = r.validado_em || r.publicado_em;
-    const podeContestar = Boolean(refData) && !r.contestacao && (agora - Date.parse(refData) <= JANELA_CONTESTACAO_MS);
+    const baseDatas = [m.fecha_em, r.publicado_em, r.validado_em].filter(Boolean).map((d) => Date.parse(d));
+    const refMs = baseDatas.length ? Math.max(...baseDatas) : null;
+    const podeContestar = refMs !== null && !r.contestacao && (agora - refMs <= JANELA_CONTESTACAO_MS);
     let pontosEscolha = null;
     let pontosJustificativa = null;
     let criterios = [];
@@ -715,15 +748,22 @@ async function contestarAvaliacao(request, db, sessao, tentativaId) {
   if (txt.length < 20 || txt.length > 1000) return resposta(400, { erro: 'A contestação deve ter entre 20 e 1.000 caracteres.' });
 
   const reg = await db.prepare(
-    `SELECT av.tentativa_id, av.publicado_em, av.validado_em, av.contestacao, t.situacao
-     FROM avaliacoes av JOIN tentativas t ON t.id = av.tentativa_id
+    `SELECT av.tentativa_id, av.publicado_em, av.validado_em, av.contestacao, t.situacao, m.fecha_em
+     FROM avaliacoes av
+     JOIN tentativas t ON t.id = av.tentativa_id
+     JOIN questoes q ON q.id = t.questao_id
+     JOIN modulos m ON m.id = q.modulo_id AND m.versao = q.versao
      WHERE av.tentativa_id = ? AND t.codigo_hash = ?`
   ).bind(tentativaId, sessao.hash).first();
 
   if (!reg || !['publicada', 'validada'].includes(reg.situacao)) return resposta(404, { erro: 'Avaliação não disponível para contestação.' });
   if (reg.contestacao) return resposta(409, { erro: 'Contestação já registrada.' });
-  const refData = reg.validado_em || reg.publicado_em;
-  if (!refData || Date.now() - Date.parse(refData) > JANELA_CONTESTACAO_MS) {
+  if (!reg.fecha_em || Date.now() < Date.parse(reg.fecha_em)) {
+    return resposta(403, { erro: 'Contestações só são permitidas após o encerramento do prazo do módulo.' });
+  }
+  const baseDatas = [reg.fecha_em, reg.publicado_em, reg.validado_em].filter(Boolean).map((d) => Date.parse(d));
+  const refMs = Math.max(...baseDatas);
+  if (Date.now() - refMs > JANELA_CONTESTACAO_MS) {
     return resposta(403, { erro: 'Prazo de 7 dias para contestação encerrado.' });
   }
 
