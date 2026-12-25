@@ -5,6 +5,9 @@ export const ADMIN_HTML = `<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#1b365d">
 <title>Platão — Painel do Docente</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+<link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png">
 <style>
   :root {
     --navy:#1b365d; --teal:#2a6f7b; --bg:#f4f6f9; --card:#fff;
@@ -77,6 +80,7 @@ export const ADMIN_HTML = `<!doctype html>
     <small id="authLabel">Verificando acesso…</small>
   </div>
   <div class="row-left">
+    <button id="btnLgpdBadge" class="badge warn hide" type="button" style="border:0;cursor:pointer;padding:6px 11px;font-size:.82rem">LGPD pendente</button>
     <a href="/" style="color:#d8e6f3;font-size:.85rem;text-decoration:none;margin-right:6px">Área do aluno</a>
     <button id="btnAtualizar" class="sec hide" type="button" style="background:transparent;color:#fff;border-color:#fff">Atualizar</button>
     <button id="btnSair" class="sec hide" type="button" style="background:transparent;color:#fff;border-color:#fff">Sair</button>
@@ -108,7 +112,6 @@ export const ADMIN_HTML = `<!doctype html>
     </nav>
 
     <div id="globalMsg"></div>
-    <div id="lgpdAlerta"></div>
 
     <div id="tab-resumo">
       <div class="card">
@@ -332,6 +335,28 @@ export const ADMIN_HTML = `<!doctype html>
   </div>
 </div>
 
+<div id="modalLgpdAdmin" class="modal-bg hide" role="dialog" aria-modal="true" aria-labelledby="lgpdAdminTitulo">
+  <div class="modal-box" style="max-width:480px;text-align:left">
+    <div class="row" style="margin-bottom:8px">
+      <h3 id="lgpdAdminTitulo" style="margin:0">Conformidade LGPD</h3>
+      <button id="btnLgpdFechar" class="sec" type="button" style="padding:4px 10px">Fechar</button>
+    </div>
+    <div id="lgpdStatusLista" style="margin-bottom:10px"></div>
+    <div id="lgpdRetencaoTxt" style="font-size:.88rem;margin-bottom:12px"></div>
+    <div style="border-top:1px solid var(--bd);padding-top:12px">
+      <label for="inpFimSemestre"><strong>Fim do semestre (FIM_SEMESTRE)</strong></label>
+      <div class="row-left" style="margin-top:6px">
+        <input id="inpFimSemestre" type="date">
+        <button id="btnSalvarFimSem" type="button">Salvar data</button>
+      </div>
+      <div class="row-left" style="margin-top:8px">
+        <button id="btnAtalhoSem1" class="sec" type="button" style="padding:4px 9px;font-size:.8rem">Fim 1º sem. 31/07</button>
+        <button id="btnAtalhoSem2" class="sec" type="button" style="padding:4px 9px;font-size:.8rem">Fim 2º sem. 31/12</button>
+      </div>
+      <div id="lgpdModalMsg"></div>
+    </div>
+  </div>
+</div>
 <script>
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -514,19 +539,26 @@ async function carregarResumo() {
 $('#filtMod').onchange = carregarResumo;
 $('#filtTurma').onchange = carregarResumo;
 
+function renderLgpdBadge(lgpd) {
+  const btn = $('#btnLgpdBadge');
+  if (!btn || !lgpd) return;
+  const pendente = Array.isArray(lgpd.faltando) && lgpd.faltando.length > 0;
+  btn.classList.remove('hide', 'ok', 'warn', 'err');
+  if (lgpd.retencao_vencida) {
+    btn.classList.add('err');
+    btn.textContent = 'LGPD · retenção vencida';
+  } else if (pendente) {
+    btn.classList.add('warn');
+    btn.textContent = 'LGPD pendente';
+  } else {
+    btn.classList.add('ok');
+    btn.textContent = 'LGPD ativa';
+  }
+}
+
 function renderResumo(d) {
   preencherSelects(d);
-  const elLgpd = $('#lgpdAlerta');
-  if (elLgpd && d.lgpd) {
-    const msgs = [];
-    if (Array.isArray(d.lgpd.faltando) && d.lgpd.faltando.length) {
-      msgs.push('<div class="msg-warn" style="margin-bottom:10px"><strong>Configuração LGPD incompleta:</strong> defina as variáveis de ambiente <code>' + d.lgpd.faltando.map(esc).join('</code>, <code>') + '</code> no Worker para completar o aviso do art. 9º da LGPD.</div>');
-    }
-    if (d.lgpd.retencao_vencida) {
-      msgs.push('<div class="msg-err" style="margin-bottom:10px"><strong>Prazo de retenção vencido</strong> (12 meses após o fim do semestre ' + esc(new Date(d.lgpd.fim_semestre).toLocaleDateString('pt-BR')) + '). Nenhum dado foi apagado automaticamente. Acesse a aba <strong>Apagar Respostas</strong> para excluir a turma manualmente.</div>');
-    }
-    elLgpd.innerHTML = msgs.join('');
-  }
+  renderLgpdBadge(d.lgpd);
   const sit = d.fila.situacoes || {};
   const uso = d.fila.uso_ia_hoje || { chamadas: 0, neurons_estimados: 0, limite_total: 9500 };
   const pctUso = Math.min(100, Math.round((uso.neurons_estimados / Math.max(1, uso.limite_total)) * 100));
@@ -1471,6 +1503,58 @@ $('#btnQrBaixar').onclick = () => {
   baixarArquivo('qrcode-' + qrAtual.modId + '.svg', qrAtual.svg, 'image/svg+xml;charset=utf-8');
   $('#qrMsg').textContent = 'Arquivo SVG baixado!';
 };
+
+function abrirLgpdModal() {
+  const lgpd = estado.resumo?.lgpd || {};
+  const linha = (nome, val) => '<div class="row" style="padding:5px 0;border-bottom:1px solid var(--bd);text-align:left"><span class="mono">' + esc(nome) + '</span><span>' + (val ? '<span class="badge ok">OK</span>' : '<span class="badge warn">Pendente</span>') + '</span></div>';
+  $('#lgpdStatusLista').innerHTML = [
+    linha('CONTROLADOR_LGPD', lgpd.controlador),
+    linha('CONTATO_LGPD', lgpd.contato),
+    linha('BASE_LEGAL_LGPD', lgpd.base_legal),
+    linha('FIM_SEMESTRE', lgpd.fim_semestre),
+  ].join('');
+  const retEl = $('#lgpdRetencaoTxt');
+  if (lgpd.retencao_limite) {
+    retEl.innerHTML = lgpd.retencao_vencida
+      ? '<span class="badge err">Vencida</span> Retenção venceu em ' + new Date(lgpd.retencao_limite).toLocaleDateString('pt-BR') + '. Nenhum dado foi apagado automaticamente; exclua manualmente em <strong>Apagar Respostas</strong>.'
+      : '<span class="badge ok">Regular</span> Retenção até ' + new Date(lgpd.retencao_limite).toLocaleDateString('pt-BR') + ' (+12 meses após o fim do semestre).';
+  } else {
+    retEl.innerHTML = '<span class="muted">Defina a data de fim do semestre abaixo para calcular a retenção (+12 meses).</span>';
+  }
+  $('#inpFimSemestre').value = lgpd.fim_semestre ? String(lgpd.fim_semestre).slice(0, 10) : '';
+  $('#lgpdModalMsg').textContent = '';
+  $('#modalLgpdAdmin').classList.remove('hide');
+}
+$('#btnLgpdBadge').addEventListener('click', abrirLgpdModal);
+$('#btnLgpdFechar').addEventListener('click', () => $('#modalLgpdAdmin').classList.add('hide'));
+$('#modalLgpdAdmin').addEventListener('click', (e) => { if (e.target === $('#modalLgpdAdmin')) $('#modalLgpdAdmin').classList.add('hide'); });
+$('#btnAtalhoSem1').addEventListener('click', () => {
+  const y = new Date().getFullYear();
+  $('#inpFimSemestre').value = y + '-07-31';
+});
+$('#btnAtalhoSem2').addEventListener('click', () => {
+  const y = new Date().getFullYear();
+  $('#inpFimSemestre').value = y + '-12-31';
+});
+$('#btnSalvarFimSem').addEventListener('click', async () => {
+  const data = $('#inpFimSemestre').value.trim();
+  const msg = $('#lgpdModalMsg');
+  msg.textContent = '';
+  if (!data) { msg.className = 'msg-err'; msg.textContent = 'Selecione uma data válida.'; return; }
+  try {
+    const r = await api('/api/admin/configuracoes/fim-semestre', {
+      method: 'PATCH', body: JSON.stringify({ fim_semestre: data }),
+    });
+    if (estado.resumo) estado.resumo.lgpd = r.lgpd;
+    renderLgpdBadge(r.lgpd);
+    abrirLgpdModal();
+    $('#lgpdModalMsg').className = 'msg-ok';
+    $('#lgpdModalMsg').textContent = 'Data salva com sucesso (' + data + ').';
+  } catch (err) {
+    msg.className = 'msg-err';
+    msg.textContent = err.message;
+  }
+});
 
 inicializar();
 </script>

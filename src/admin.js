@@ -198,21 +198,53 @@ export async function cadastrarCodigos(request, env) {
   });
 }
 
-export function obterStatusLgpd(env) {
+export function dataIsoRealValida(str) {
+  const s = String(str ?? '').trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return false;
+  const ano = Number(m[1]);
+  const mes = Number(m[2]);
+  const dia = Number(m[3]);
+  if (mes < 1 || mes > 12 || dia < 1 || dia > 31) return false;
+  const dt = new Date(Date.UTC(ano, mes - 1, dia));
+  return dt.getUTCFullYear() === ano && (dt.getUTCMonth() + 1) === mes && dt.getUTCDate() === dia;
+}
+
+export async function obterFimSemestreConfigurado(env) {
+  try {
+    if (env?.DB) {
+      const row = await env.DB.prepare("SELECT valor FROM configuracoes WHERE chave = 'fim_semestre'").first();
+      if (row?.valor && dataIsoRealValida(row.valor)) {
+        return { valor: row.valor, origem: 'd1' };
+      }
+    }
+  } catch { /* fallback para env se tabela ainda não existir */ }
+  const envVal = String(env?.FIM_SEMESTRE ?? '').trim();
+  if (envVal && !Number.isNaN(Date.parse(envVal))) {
+    const iso = envVal.slice(0, 10);
+    return { valor: dataIsoRealValida(iso) ? iso : envVal, origem: 'env' };
+  }
+  return { valor: null, origem: null };
+}
+
+export function obterStatusLgpd(env, fimSemestreOverride = undefined) {
   const controlador = String(env?.CONTROLADOR_LGPD ?? '').trim();
   const contato = String(env?.CONTATO_LGPD ?? '').trim();
   const baseLegal = String(env?.BASE_LEGAL_LGPD ?? '').trim();
-  const fimSemestre = String(env?.FIM_SEMESTRE ?? '').trim();
+  const fimSemestreRaw = fimSemestreOverride !== undefined
+    ? String(fimSemestreOverride ?? '').trim()
+    : String(env?.FIM_SEMESTRE ?? '').trim();
+  const fimValido = Boolean(fimSemestreRaw && !Number.isNaN(Date.parse(fimSemestreRaw)));
   const faltando = [];
   if (!controlador) faltando.push('CONTROLADOR_LGPD');
   if (!contato) faltando.push('CONTATO_LGPD');
   if (!baseLegal) faltando.push('BASE_LEGAL_LGPD');
-  if (!fimSemestre || Number.isNaN(Date.parse(fimSemestre))) faltando.push('FIM_SEMESTRE');
+  if (!fimValido) faltando.push('FIM_SEMESTRE');
 
   let retencaoLimite = null;
   let retencaoVencida = false;
-  if (fimSemestre && !Number.isNaN(Date.parse(fimSemestre))) {
-    const dt = new Date(fimSemestre);
+  if (fimValido) {
+    const dt = new Date(fimSemestreRaw.length === 10 ? `${fimSemestreRaw}T23:59:59.000Z` : fimSemestreRaw);
     dt.setUTCMonth(dt.getUTCMonth() + 12);
     retencaoLimite = dt.toISOString();
     retencaoVencida = Date.now() > dt.getTime();
@@ -222,12 +254,41 @@ export function obterStatusLgpd(env) {
     controlador: controlador || null,
     contato: contato || null,
     base_legal: baseLegal || null,
-    fim_semestre: fimSemestre && !Number.isNaN(Date.parse(fimSemestre)) ? fimSemestre : null,
+    fim_semestre: fimValido ? fimSemestreRaw : null,
     retencao_limite: retencaoLimite,
     retencao_vencida: retencaoVencida,
     gemini_ativo: String(env?.GEMINI_PLANO_PAGO ?? '').trim() === 'true',
     faltando,
   };
+}
+
+export async function obterStatusLgpdAsync(env) {
+  const cfg = await obterFimSemestreConfigurado(env);
+  const st = obterStatusLgpd(env, cfg.valor);
+  return { ...st, fim_semestre_origem: cfg.origem };
+}
+
+export async function salvarFimSemestre(request, env) {
+  let b;
+  try { b = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
+  const data = String(b?.fim_semestre ?? b?.data ?? '').trim();
+  if (!dataIsoRealValida(data)) {
+    return resposta(400, { erro: 'Informe uma data real no formato AAAA-MM-DD.' });
+  }
+  const db = env.DB;
+  const anterior = await db.prepare("SELECT valor FROM configuracoes WHERE chave = 'fim_semestre'").first();
+  const agora = new Date().toISOString();
+  await db.batch([
+    db.prepare(
+      `INSERT INTO configuracoes (chave, valor, atualizado_em) VALUES ('fim_semestre', ?, ?)
+       ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor, atualizado_em = excluded.atualizado_em`
+    ).bind(data, agora),
+    db.prepare(
+      'INSERT INTO log_admin (entidade, entidade_id, acao, dados_anteriores) VALUES (?, ?, ?, ?)'
+    ).bind('configuracoes', 'fim_semestre', 'definir_fim_semestre', JSON.stringify({ antes: anterior?.valor ?? null, depois: data })),
+  ]);
+  const lgpd = await obterStatusLgpdAsync(env);
+  return resposta(200, { ok: true, fim_semestre: data, lgpd });
 }
 
 export async function excluirAluno(db, idPublico) {
@@ -603,7 +664,7 @@ export async function obterResumoPainel(env, url) {
       max_alunos_semestre: maxSemestre,
       total_codigos_semestre: Number(totalCodigosSemestre),
     },
-    lgpd: obterStatusLgpd(env),
+    lgpd: await obterStatusLgpdAsync(env),
     modulos,
     turmas,
     fila: {
@@ -1251,6 +1312,68 @@ export async function exportarNotasJson(db, url) {
   return resposta(200, { modulos, linhas });
 }
 
+export async function calcularMediasGerais(db, turmaFiltro = '', agoraIso = new Date().toISOString()) {
+  const whereCod = turmaFiltro ? 'WHERE c.turma = ?' : '';
+  const bindsCod = turmaFiltro ? [agoraIso, turmaFiltro] : [agoraIso];
+  // Query 1: alunos + contagem de módulos encerrados ativos e não arquivados
+  const { results: alunos } = await db.prepare(
+    `SELECT c.hash, c.turma, c.id_publico, c.nome_aluno, c.email_aluno,
+            (SELECT COUNT(*) FROM modulos WHERE ativo = 1 AND arquivado = 0 AND fecha_em IS NOT NULL AND fecha_em <= ?) AS total_modulos
+     FROM codigos c
+     ${whereCod}
+     ORDER BY c.turma ASC, COALESCE(c.nome_aluno, c.id_publico) ASC`
+  ).bind(...bindsCod).all();
+
+  const whereTent = turmaFiltro ? 'AND c.turma = ?' : '';
+  const bindsTent = turmaFiltro ? [agoraIso, turmaFiltro] : [agoraIso];
+  // Query 2: agregação por (aluno, módulo) com JOIN e GROUP BY (sem N+1 e sem IN extenso)
+  const { results: agregados } = await db.prepare(
+    `SELECT t.codigo_hash, q.modulo_id,
+            SUM(CASE WHEN t.situacao = 'pendente' THEN 1 ELSE 0 END) AS pendentes,
+            SUM(CASE WHEN av.flag_revisao = 1 OR t.situacao = 'sugerida' THEN 1 ELSE 0 END) AS excecoes,
+            SUM(CASE WHEN av.nota IS NOT NULL AND t.situacao IN ('publicada', 'validada') THEN av.nota ELSE 0 END) AS soma_nota,
+            (SELECT COUNT(*) FROM questoes q2 WHERE q2.modulo_id = q.modulo_id AND q2.versao = q.versao) AS total_questoes
+     FROM modulos m
+     JOIN questoes q ON q.modulo_id = m.id AND q.versao = m.versao
+     JOIN tentativas t ON t.questao_id = q.id
+     JOIN codigos c ON c.hash = t.codigo_hash
+     LEFT JOIN avaliacoes av ON av.tentativa_id = t.id
+     WHERE m.ativo = 1 AND m.arquivado = 0 AND m.fecha_em IS NOT NULL AND m.fecha_em <= ?
+     ${whereTent}
+     GROUP BY t.codigo_hash, q.modulo_id, q.versao`
+  ).bind(...bindsTent).all();
+
+  const porAluno = new Map();
+  for (const r of agregados) {
+    if (!porAluno.has(r.codigo_hash)) porAluno.set(r.codigo_hash, { bloqueado: false, notas: [] });
+    const st = porAluno.get(r.codigo_hash);
+    if (Number(r.pendentes || 0) > 0 || Number(r.excecoes || 0) > 0) {
+      st.bloqueado = true;
+    } else {
+      const totalQ = Math.max(1, Number(r.total_questoes || 5));
+      st.notas.push(arredondar1(Number(r.soma_nota || 0) / totalQ));
+    }
+  }
+
+  return alunos.map((a) => {
+    const totalModulos = Number(a.total_modulos || 0);
+    const st = porAluno.get(a.hash) || { bloqueado: false, notas: [] };
+    // Módulos encerrados sem entrega valem 0 na média; pendentes/exceções impedem consolidação.
+    const consolidado = totalModulos > 0 && !st.bloqueado;
+    const soma = st.notas.reduce((acc, v) => acc + v, 0);
+    const media = consolidado ? arredondar1(soma / totalModulos) : null;
+    return {
+      nome_aluno: a.nome_aluno || '',
+      email_aluno: a.email_aluno || '',
+      codigo: a.id_publico || '',
+      turma: a.turma,
+      media_geral: media,
+      consolidado,
+      status: consolidado ? 'consolidado' : (st.bloqueado ? 'em_avaliacao' : 'pendente'),
+    };
+  });
+}
+
 export async function exportarNotasCsv(db, url) {
   const formato = (url.searchParams.get('formato') || 'modulo').trim();
   const moduloId = (url.searchParams.get('modulo_id') || '').trim();
@@ -1262,39 +1385,13 @@ export async function exportarNotasCsv(db, url) {
 
   if (formato === 'classroom') {
     if (!moduloId) {
-      const { results: modulos } = await db.prepare(
-        'SELECT id, titulo, fecha_em FROM modulos WHERE ativo = 1 AND arquivado = 0 AND fecha_em IS NOT NULL AND fecha_em <= ? ORDER BY publicado_em ASC'
-      ).bind(new Date().toISOString()).all();
-      const whereCod = turmaFiltro ? 'WHERE turma = ?' : '';
-      const bindsCod = turmaFiltro ? [turmaFiltro] : [];
-      const { results: alunos } = await db.prepare(
-        `SELECT hash, turma, id_publico, nome_aluno, email_aluno FROM codigos ${whereCod} ORDER BY turma ASC, COALESCE(nome_aluno, id_publico) ASC`
-      ).bind(...bindsCod).all();
-      const mapa = new Map(alunos.map((a) => [a.hash, {
-        nome_aluno: a.nome_aluno || '',
-        email_aluno: a.email_aluno || '',
-        codigo: a.id_publico || '',
-        turma: a.turma,
-        notas: [],
-      }]));
-      for (const m of modulos) {
-        const d = await montarDadosNotasModulo(db, m.id, turmaFiltro);
-        if (!d) continue;
-        for (const l of d.linhas) {
-          const reg = mapa.get(l.codigo_hash);
-          if (reg && l.nota_modulo !== null) reg.notas.push(l.nota_modulo);
-        }
-      }
+      const medias = await calcularMediasGerais(db, turmaFiltro);
       const cab = ['Nome', 'E-mail', 'Código', 'Turma', 'Nota do Módulo', 'Status'];
-      const rows = [...mapa.values()].map((reg) => {
-        const consolidado = modulos.length > 0 && reg.notas.length === modulos.length;
-        const media = consolidado ? arredondar1(reg.notas.reduce((a, b) => a + b, 0) / modulos.length) : null;
-        return [
-          reg.nome_aluno, reg.email_aluno, reg.codigo, reg.turma,
-          fmtNum(aplicarEscala(media)),
-          consolidado ? 'consolidado' : 'pendente',
-        ];
-      });
+      const rows = medias.map((reg) => [
+        reg.nome_aluno, reg.email_aluno, reg.codigo, reg.turma,
+        fmtNum(aplicarEscala(reg.media_geral)),
+        reg.status,
+      ]);
       const csv = gerarCsv(cab, rows, sep);
       return new Response(csv, {
         headers: {

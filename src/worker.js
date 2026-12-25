@@ -1,5 +1,6 @@
 import { APP_HTML, MANIFEST_JSON } from './app-html.js';
 import { ADMIN_HTML } from './admin-html.js';
+import { ICON_192_BASE64, ICON_512_BASE64 } from './icons.js';
 import { gerarConfronto } from './confronto.js';
 import { CRITERIOS_RUBRICA, processarFila, avaliarUmaTentativa, reprocessarTentativaComIA } from './avaliador.js';
 import {
@@ -17,9 +18,10 @@ import {
   gerarLoteCalibracao,
   listarExcecoes,
   obterResumoPainel,
-  obterStatusLgpd,
+  obterStatusLgpdAsync,
   regenerarCodigoAluno,
   regenerarCodigosTurma,
+  salvarFimSemestre,
   validarTentativaDocente,
   validarTodasContestacoes,
 } from './admin.js';
@@ -191,23 +193,67 @@ async function gerarProtocolo(env, codigoHash, moduloId, versao) {
   return `PLT-${slug}-${mac.slice(0, 8).toUpperCase()}`;
 }
 
+function gerarNonce() {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
+function respostaHtmlComSeguranca(html) {
+  const nonce = gerarNonce();
+  const comNonce = html.replace('<script>', `<script nonce="${nonce}">`);
+  return new Response(comNonce, {
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Content-Security-Policy': `default-src 'self'; script-src 'nonce-${nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+      'Referrer-Policy': 'same-origin',
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    },
+  });
+}
+
+function servirIconePng(base64) {
+  const bin = atob(base64);
+  const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  return new Response(bytes, {
+    headers: {
+      'Content-Type': 'image/png',
+      'Cache-Control': 'public, max-age=86400',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
+
 export default {
   async fetch(request, env, ctx) {
-    const url = new URL(request.url);
-    const path = url.pathname;
-    const method = request.method;
+    try {
+      const url = new URL(request.url);
+      const path = url.pathname;
+      const method = request.method;
 
-    if (method === 'GET' && path === '/') {
-      return new Response(APP_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
-    }
-    if (method === 'GET' && (path === '/admin' || path === '/admin/')) {
-      return new Response(ADMIN_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
-    }
-    if (method === 'GET' && path === '/manifest.webmanifest') {
-      return new Response(MANIFEST_JSON, { headers: { 'Content-Type': 'application/manifest+json; charset=utf-8' } });
-    }
+      if (method === 'GET' && path === '/') {
+        return respostaHtmlComSeguranca(APP_HTML);
+      }
+      if (method === 'GET' && (path === '/admin' || path === '/admin/')) {
+        return respostaHtmlComSeguranca(ADMIN_HTML);
+      }
+      if (method === 'GET' && path === '/manifest.webmanifest') {
+        return new Response(MANIFEST_JSON, {
+          headers: {
+            'Content-Type': 'application/manifest+json; charset=utf-8',
+            'X-Content-Type-Options': 'nosniff',
+          },
+        });
+      }
+      if (method === 'GET' && path === '/icon-192.png') return servirIconePng(ICON_192_BASE64);
+      if (method === 'GET' && path === '/icon-512.png') return servirIconePng(ICON_512_BASE64);
     if (method === 'GET' && path === '/api/privacidade') {
-      const lgpd = obterStatusLgpd(env);
+      const lgpd = await obterStatusLgpdAsync(env);
       return resposta(200, {
         controlador: lgpd.controlador,
         contato: lgpd.contato,
@@ -245,6 +291,7 @@ export default {
 
       if (path === '/api/admin/codigos' && method === 'POST') return await cadastrarCodigos(request, env);
       if (path === '/api/admin/resumo' && method === 'GET') return await obterResumoPainel(env, url);
+      if (path === '/api/admin/configuracoes/fim-semestre' && (method === 'PATCH' || method === 'POST')) return await salvarFimSemestre(request, env);
       if (path === '/api/admin/excecoes' && method === 'GET') return await listarExcecoes(env.DB, url);
       if (path === '/api/admin/excecoes/validar-todas' && method === 'POST') return await validarTodasContestacoes(env.DB);
       const mRep = /^\/api\/admin\/excecoes\/([a-zA-Z0-9_-]+)\/reprocessar$/.exec(path);
@@ -356,6 +403,10 @@ export default {
     if (mCont && method === 'POST') return await contestarAvaliacao(request, env.DB, sessao, mCont[1]);
 
     return resposta(404, { erro: 'Rota inexistente.' });
+    } catch (err) {
+      console.error('Erro inesperado no Worker:', err);
+      return resposta(500, { erro: 'Erro interno do servidor.' });
+    }
   },
 
   async scheduled(_event, env, ctx) {

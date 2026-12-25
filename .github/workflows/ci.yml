@@ -27,11 +27,15 @@ jobs:
             import('./src/app-html.js'),
             import('./src/admin-html.js')
           ]).then(([{ APP_HTML }, { ADMIN_HTML }]) => {
-            new Function(APP_HTML.match(/<script>([\s\S]*)<\/script>/)[1]);
-            new Function(ADMIN_HTML.match(/<script>([\s\S]*)<\/script>/)[1]);
+            new Function(APP_HTML.match(/<script(?:\s+[^>]*)?>([\s\S]*)<\/script>/)[1]);
+            new Function(ADMIN_HTML.match(/<script(?:\s+[^>]*)?>([\s\S]*)<\/script>/)[1]);
             console.log('HTML inline scripts OK');
           });
           "
+      - name: Install Playwright Chromium for CSP verification
+        run: npx playwright install chromium --with-deps
+      - name: Run clean-clone E2E + Playwright CSP tests (migrations 0001-0004)
+        run: npm run test:e2e
       - name: Test Cohen kappa script (two-file blind mode + multiline fields)
         run: |
           cat <<'EOF' > /tmp/doc.csv

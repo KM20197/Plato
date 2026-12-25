@@ -5,6 +5,10 @@ export const MANIFEST_JSON = JSON.stringify({
   display: 'standalone',
   background_color: '#eaf4ee',
   theme_color: '#1f6f54',
+  icons: [
+    { src: '/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
+    { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
+  ],
 });
 
 export const APP_HTML = `<!doctype html>
@@ -14,6 +18,8 @@ export const APP_HTML = `<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#1f6f54">
 <link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+<link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png">
 <title>Platão — Tutor de Decisões</title>
 <style>
   :root { --primary:#1f6f54; --primary-dark:#17553f; --bg:#eaf4ee; --card:#ffffff; --txt:#162b22; --muted:#486357; --bd:#cfe3d7; --soft:#e3f1e9; --warn:#9a5b13; --err:#b42318; --ok:#157347; }
@@ -49,8 +55,12 @@ export const APP_HTML = `<!doctype html>
   .quote { font-style:italic; color:var(--muted); display:block; margin-top:2px; font-size:.83rem; }
   .err { color:var(--err); font-weight:600; margin-top:8px; }
   .proto { font-family:ui-monospace,monospace; font-size:1.25rem; letter-spacing:1px; background:var(--soft); color:var(--primary-dark); padding:10px 14px; border-radius:8px; display:inline-block; border:1px solid var(--bd); }
-  .hide { display:none; }
-  @media (max-width:520px) { .card { padding:15px; } button { width:100%; } header button { width:auto; padding:7px 10px; font-size:.85rem; } }
+  .hide { display:none !important; }
+  .link-btn { background:none; border:0; padding:0; color:var(--primary); font:inherit; font-weight:600; text-decoration:underline; cursor:pointer; width:auto; }
+  .link-btn:hover { background:none; color:var(--primary-dark); }
+  .modal-bg { position:fixed; inset:0; background:rgba(22,43,34,.55); display:flex; align-items:center; justify-content:center; padding:16px; z-index:999; }
+  .modal-box { background:#fff; border-radius:12px; padding:20px; max-width:560px; width:100%; max-height:88vh; overflow-y:auto; box-shadow:0 12px 32px rgba(22,43,34,.25); color:var(--txt); }
+  @media (max-width:520px) { .card { padding:15px; } button { width:100%; } .link-btn { width:auto; } header button { width:auto; padding:7px 10px; font-size:.85rem; } }
 </style>
 </head>
 <body>
@@ -145,16 +155,45 @@ function renderLogin() {
       <p class="muted">Informe o código individual fornecido pelo docente. Em computadores do laboratório, clique sempre em <strong>Sair e limpar sessão</strong> ao finalizar.</p>
       <form id="fLogin" novalidate>
         <label><strong>Código da disciplina</strong><br><input id="codigo" type="text" autocomplete="off" placeholder="Ex.: ADM-2026-042"></label>
-        <div class="callout" style="font-size:.88rem">
-          <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer">
-            <input id="aceite" type="checkbox" style="margin-top:4px">
-            <span>Estou ciente do <strong>Aviso de Privacidade (LGPD, art. 9º)</strong>: os dados tratados são nome, e-mail, respostas, telemetria de uso e IP em forma de HMAC (o código de acesso é armazenado apenas como hash SHA-256), para fins de avaliação formativa e condução das atividades acadêmicas, mediante processamento automatizado com revisão docente e direito de contestação em 7 dias após o encerramento do módulo. O processamento utiliza infraestrutura Cloudflare (e Google Gemini apenas se ativado no plano pago), podendo envolver transferência internacional de dados, conforme os termos vigentes dos provedores. Retenção por 12 meses após o fim do semestre (<span id="lgpdFimSemestre">a definir</span>). Direitos do titular (art. 18 da LGPD: acesso, correção e exclusão) podem ser exercidos junto ao controlador (<span id="lgpdInfo">a definir pela instituição</span>). Base legal definida pela instituição (<span id="lgpdBaseLegal">a definir</span>). Não escreva dados pessoais de terceiros nas justificativas.</span>
+        <div class="callout" style="font-size:.9rem">
+          <label style="display:flex;gap:8px;align-items:center;cursor:pointer">
+            <input id="aceite" type="checkbox">
+            <span>Estou ciente do <button id="btnAbrirLgpd" class="link-btn" type="button">Aviso de Privacidade (LGPD)</button> sobre o uso de dados.</span>
           </label>
         </div>
         <button type="submit">Entrar</button>
         <div id="msg" class="err"></div>
       </form>
-    </section>\`;
+    </section>
+    <div id="modalLgpd" class="modal-bg hide" role="dialog" aria-modal="true" aria-labelledby="lgpdModalTitulo">
+      <div class="modal-box">
+        <div class="row" style="margin-bottom:8px">
+          <h3 id="lgpdModalTitulo" style="margin:0">Aviso de Privacidade (LGPD, art. 9º)</h3>
+          <button id="btnFecharLgpd" class="sec" type="button" style="padding:5px 10px;width:auto">Fechar</button>
+        </div>
+        <div style="font-size:.92rem">
+          <p><strong>Dados tratados:</strong> nome, e-mail, respostas, telemetria de uso e IP em forma de HMAC. O código individual de acesso é armazenado apenas como hash SHA-256.</p>
+          <p><strong>Finalidade e forma:</strong> condução de atividades acadêmicas e avaliação formativa, mediante processamento automatizado com revisão docente e direito de contestação em 7 dias após o encerramento do módulo.</p>
+          <p><strong>Controlador e contato:</strong> <span id="lgpdInfo">a definir pela instituição</span>.</p>
+          <p><strong>Base legal:</strong> <span id="lgpdBaseLegal">a definir pela instituição</span>.</p>
+          <p><strong>Compartilhamento e transferência internacional:</strong> infraestrutura Cloudflare (e Google Gemini apenas se ativado no plano pago), podendo envolver transferência internacional de dados conforme os termos vigentes dos provedores.</p>
+          <p><strong>Retenção:</strong> 12 meses após o fim do semestre (<span id="lgpdFimSemestre">a definir</span>).</p>
+          <p><strong>Direitos do titular (art. 18 da LGPD):</strong> acesso, correção e exclusão podem ser solicitados junto ao controlador.</p>
+          <p class="muted"><strong>Lembrete:</strong> não insira dados pessoais de terceiros nas justificativas.</p>
+        </div>
+      </div>
+    </div>\`;
+  const modalLgpd = $('#modalLgpd');
+  const fecharLgpd = () => modalLgpd.classList.add('hide');
+  $('#btnAbrirLgpd').addEventListener('click', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    modalLgpd.classList.remove('hide');
+    $('#btnFecharLgpd').focus();
+  });
+  $('#btnFecharLgpd').addEventListener('click', fecharLgpd);
+  modalLgpd.addEventListener('click', (ev) => { if (ev.target === modalLgpd) fecharLgpd(); });
+  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !modalLgpd.classList.contains('hide')) fecharLgpd(); });
   fetch('/api/privacidade').then((r) => r.ok ? r.json() : null).then((p) => {
     if (!p) return;
     const elInfo = $('#lgpdInfo');
@@ -164,7 +203,10 @@ function renderLogin() {
     const elBase = $('#lgpdBaseLegal');
     if (elBase && p.base_legal) elBase.textContent = p.base_legal;
     const elFim = $('#lgpdFimSemestre');
-    if (elFim && p.fim_semestre) elFim.textContent = new Date(p.fim_semestre).toLocaleDateString('pt-BR');
+    if (elFim && p.fim_semestre) {
+      const dt = new Date(p.fim_semestre.length === 10 ? p.fim_semestre + 'T12:00:00Z' : p.fim_semestre);
+      elFim.textContent = dt.toLocaleDateString('pt-BR');
+    }
   }).catch(() => {});
   $('#fLogin').onsubmit = async (e) => {
     e.preventDefault();
