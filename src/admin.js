@@ -210,6 +210,46 @@ export async function editarAluno(request, db, idPublico) {
   return resposta(200, { ok: true, id_publico: idPublico, nome_aluno: nome || '', email_aluno: email || '' });
 }
 
+export async function regenerarCodigoAluno(request, db, idPublico) {
+  let b;
+  try { b = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
+  const novoHash = String(b?.hash_acesso ?? '').trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(novoHash)) {
+    return resposta(400, { erro: 'Informe hash_acesso SHA-256 válido (64 hex).' });
+  }
+  const reg = await db.prepare('SELECT hash, id_publico FROM codigos WHERE id_publico = ?').bind(idPublico).first();
+  if (!reg) return resposta(404, { erro: 'Estudante não encontrado.' });
+  const colisao = await db.prepare('SELECT id_publico FROM codigos WHERE hash = ? OR hash_acesso = ?').bind(novoHash, novoHash).first();
+  if (colisao) return resposta(409, { erro: 'Hash já em uso por outro estudante.' });
+  await db.prepare('UPDATE codigos SET hash_acesso = ?, codigo_exibicao = NULL, sessao_rev = sessao_rev + 1 WHERE id_publico = ?')
+    .bind(novoHash, idPublico).run();
+  return resposta(200, { ok: true, id_publico: idPublico });
+}
+
+export async function regenerarCodigosTurma(request, db, turma) {
+  let b;
+  try { b = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
+  const itens = Array.isArray(b?.alunos) ? b.alunos : [];
+  if (!itens.length) return resposta(400, { erro: 'Informe a lista de alunos com id_publico e hash_acesso.' });
+  const { results: existentes } = await db.prepare('SELECT hash, hash_acesso, id_publico FROM codigos').all();
+  const usados = new Set();
+  for (const r of existentes) { usados.add(r.hash); if (r.hash_acesso) usados.add(r.hash_acesso); }
+  const cmds = [];
+  for (const it of itens) {
+    const idPub = String(it?.id_publico ?? '').trim().toUpperCase();
+    const novoHash = String(it?.hash_acesso ?? '').trim().toLowerCase();
+    if (!idPub || !/^[a-f0-9]{64}$/.test(novoHash)) return resposta(400, { erro: 'id_publico ou hash_acesso inválido.' });
+    if (usados.has(novoHash)) return resposta(409, { erro: `Conflito de hash detectado para ${idPub}. Nada foi alterado.` });
+    usados.add(novoHash);
+    cmds.push(
+      db.prepare('UPDATE codigos SET hash_acesso = ?, codigo_exibicao = NULL, sessao_rev = sessao_rev + 1 WHERE id_publico = ? AND turma = ?')
+        .bind(novoHash, idPub, turma)
+    );
+  }
+  await db.batch(cmds);
+  return resposta(200, { ok: true, turma, atualizados: cmds.length });
+}
+
 export async function obterResumoPainel(env, url) {
   const db = env.DB;
   const moduloFiltro = (url.searchParams.get('modulo_id') || '').trim();
@@ -410,7 +450,7 @@ export async function listarExcecoes(db, url) {
   binds.push(limite);
 
   const { results } = await db.prepare(
-    `SELECT t.id AS tentativa_id, t.codigo_hash, t.ordem_visual, c.turma, c.codigo_exibicao, c.nome_aluno, c.email_aluno,
+    `SELECT t.id AS tentativa_id, t.codigo_hash, t.ordem_visual, c.turma, c.id_publico, c.nome_aluno, c.email_aluno,
             q.modulo_id, m.titulo AS modulo_titulo,
             q.ordem, q.enunciado, q.conceitos_chave, q.justificativa_esperada,
             t.escolha_inicial, ai.valor AS valor_inicial, ai.texto AS texto_inicial,
@@ -449,8 +489,9 @@ export async function listarExcecoes(db, url) {
   const itens = results.map((r) => ({
     tentativa_id: r.tentativa_id,
     turma: r.turma,
-    codigo_ref: String(r.codigo_hash).slice(0, 10),
-    codigo_exibicao: r.codigo_exibicao || String(r.codigo_hash).slice(0, 10),
+    id_publico: r.id_publico || '',
+    codigo_ref: r.id_publico || '',
+    codigo_exibicao: r.id_publico || '',
     nome_aluno: r.nome_aluno || '',
     email_aluno: r.email_aluno || '',
     modulo_id: r.modulo_id,
@@ -660,12 +701,12 @@ async function montarDadosNotasModulo(db, moduloId, turmaFiltro) {
   const whereCod = turmaFiltro ? 'WHERE c.turma = ?' : '';
   const bindsCod = turmaFiltro ? [turmaFiltro] : [];
   const { results: alunos } = await db.prepare(
-    `SELECT c.hash, c.turma, c.codigo_exibicao, c.nome_aluno, c.email_aluno,
+    `SELECT c.hash, c.turma, c.id_publico, c.nome_aluno, c.email_aluno,
             s.iniciado_em, s.concluido_em, s.protocolo
      FROM codigos c
      LEFT JOIN sessoes_modulo s ON s.codigo_hash = c.hash AND s.modulo_id = ? AND s.versao = ?
      ${whereCod}
-     ORDER BY c.turma ASC, COALESCE(c.nome_aluno, c.hash) ASC`
+     ORDER BY c.turma ASC, COALESCE(c.nome_aluno, c.id_publico) ASC`
   ).bind(m.id, m.versao, ...bindsCod).all();
 
   const whereTent = turmaFiltro ? 'AND c.turma = ?' : '';
@@ -744,7 +785,8 @@ async function montarDadosNotasModulo(db, moduloId, turmaFiltro) {
     return {
       turma: al.turma,
       codigo_hash: al.hash,
-      codigo_exibicao: al.codigo_exibicao || '',
+      id_publico: al.id_publico || '',
+      codigo_exibicao: al.id_publico || '',
       nome_aluno: al.nome_aluno || '',
       email_aluno: al.email_aluno || '',
       modulo_id: m.id,
@@ -823,12 +865,12 @@ export async function exportarNotasCsv(db, url) {
       const whereCod = turmaFiltro ? 'WHERE turma = ?' : '';
       const bindsCod = turmaFiltro ? [turmaFiltro] : [];
       const { results: alunos } = await db.prepare(
-        `SELECT hash, turma, codigo_exibicao, nome_aluno, email_aluno FROM codigos ${whereCod} ORDER BY turma ASC, COALESCE(nome_aluno, hash) ASC`
+        `SELECT hash, turma, id_publico, nome_aluno, email_aluno FROM codigos ${whereCod} ORDER BY turma ASC, COALESCE(nome_aluno, id_publico) ASC`
       ).bind(...bindsCod).all();
       const mapa = new Map(alunos.map((a) => [a.hash, {
         nome_aluno: a.nome_aluno || '',
         email_aluno: a.email_aluno || '',
-        codigo: a.codigo_exibicao || a.hash,
+        codigo: a.id_publico || '',
         turma: a.turma,
         notas: [],
       }]));

@@ -12,6 +12,8 @@ import {
   exportarNotasJson,
   listarExcecoes,
   obterResumoPainel,
+  regenerarCodigoAluno,
+  regenerarCodigosTurma,
   validarTentativaDocente,
   validarTodasContestacoes,
 } from './admin.js';
@@ -78,13 +80,18 @@ async function verificarTokenSessao(request, env) {
   const auth = request.headers.get('Authorization') ?? '';
   if (!auth.startsWith('Bearer ')) return null;
   const [corpo, ass] = auth.slice(7).split('.');
-  if (!corpo || !ass || !segredoSessao(env)) return null;
-  const esperada = await hmacHex(segredoSessao(env), corpo);
+  const segredo = segredoSessao(env);
+  if (!corpo || !ass || !segredo) return null;
+  const esperada = await hmacHex(segredo, corpo);
   if (!tokenIgual(ass, esperada)) return null;
   try {
     const dados = JSON.parse(fromBase64Url(corpo));
     if (!dados.hash || !dados.exp || dados.exp < Math.floor(Date.now() / 1000)) return null;
-    return dados;
+    // Item 6: verifica revogação de sessão após regenerar código
+    const reg = await env.DB.prepare('SELECT sessao_rev, id_publico FROM codigos WHERE hash = ?').bind(dados.hash).first();
+    if (!reg) return null;
+    if (Number(dados.rev ?? 0) !== Number(reg.sessao_rev ?? 0)) return null;
+    return { ...dados, id_publico: reg.id_publico || dados.id_publico || '' };
   } catch {
     return null;
   }
@@ -224,6 +231,10 @@ export default {
         const resumo = await processarFila(env, { limiteLote });
         return resposta(200, resumo);
       }
+      const mRegAl = /^\/api\/admin\/alunos\/(EST-[A-F0-9]{8})\/regenerar-codigo$/i.exec(path);
+      if (mRegAl && method === 'POST') return await regenerarCodigoAluno(request, env.DB, mRegAl[1].toUpperCase());
+      const mRegTurma = /^\/api\/admin\/turmas\/([^/]+)\/regenerar-codigos$/.exec(path);
+      if (mRegTurma && method === 'POST') return await regenerarCodigosTurma(request, env.DB, decodeURIComponent(mRegTurma[1]));
       const mEditAl = /^\/api\/admin\/alunos\/(EST-[A-F0-9]{8})$/i.exec(path);
       if (mEditAl && (method === 'PATCH' || method === 'POST')) return await editarAluno(request, env.DB, mEditAl[1].toUpperCase());
       const mArq = /^\/api\/admin\/modulos\/([a-z0-9-]+)\/arquivar$/.exec(path);
@@ -242,12 +253,24 @@ export default {
       const codigo = String(body?.codigo ?? '').trim().toUpperCase();
       if (!body?.aceite_privacidade) return resposta(400, { erro: 'É obrigatório confirmar ciência do aviso de privacidade e IA.' });
       if (!codigo) return resposta(400, { erro: 'Informe o código individual.' });
+      // Item 6: login consulta EXCLUSIVAMENTE hash_acesso (nunca hash).
       const hash = await sha256Hex(codigo);
-      const reg = await env.DB.prepare('SELECT hash, turma FROM codigos WHERE hash = ?').bind(hash).first();
+      const reg = await env.DB.prepare('SELECT hash, turma, id_publico, sessao_rev FROM codigos WHERE hash_acesso = ?').bind(hash).first();
       if (!reg) return resposta(401, { erro: 'Código não encontrado.' });
       const exp = Math.floor(Date.now() / 1000) + TTL_SESSAO_SEG;
-      const token = await criarTokenSessao(env, { hash: reg.hash, turma: reg.turma, exp });
-      return resposta(200, { token, turma: reg.turma, expira_em: new Date(exp * 1000).toISOString() });
+      const token = await criarTokenSessao(env, {
+        hash: reg.hash,
+        turma: reg.turma,
+        id_publico: reg.id_publico || '',
+        rev: Number(reg.sessao_rev ?? 0),
+        exp,
+      });
+      return resposta(200, {
+        token,
+        turma: reg.turma,
+        id_publico: reg.id_publico || '',
+        expira_em: new Date(exp * 1000).toISOString(),
+      });
     }
 
     const sessao = await verificarTokenSessao(request, env);

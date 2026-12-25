@@ -217,16 +217,16 @@ export const ADMIN_HTML = `<!doctype html>
       </div>
 
       <div class="card">
-        <h3 style="margin-top:0">Cadastrar turma com Nome, E-mail e Código (1 por linha)</h3>
-        <p class="muted">Cole ou envie uma linha por estudante no formato <code>Nome, E-mail, Código</code> (ou apenas <code>Nome, E-mail</code> para gerar códigos automaticamente). Os dados ficam protegidos pelo Cloudflare Access e eliminam a necessidade de guardar <code>mapa-privado.csv</code>.</p>
+        <h3 style="margin-top:0">Cadastrar turma com geração automática de códigos (1 aluno por linha)</h3>
+        <p class="muted">Cole uma linha por estudante no formato <code>Nome, E-mail</code>. Todos os códigos (8 caracteres aleatórios) são gerados <strong>no seu navegador</strong>; apenas os hashes SHA-256 são enviados ao servidor, e o CSV de distribuição é montado em memória para download imediato.</p>
         <form id="fImpCod">
           <div class="row-left" style="margin-bottom:8px">
             <label>Turma<br><input id="impTurma" type="text" placeholder="Ex.: ADM-2026-2A" maxlength="60" required></label>
-            <label>Prefixo (se gerar)<br><input id="impPrefixo" type="text" value="PLT" maxlength="8" style="width:110px"></label>
+            <label>Prefixo<br><input id="impPrefixo" type="text" value="PLT" maxlength="8" style="width:110px"></label>
           </div>
-          <textarea id="impLista" placeholder="Ana Silva, ana@ufba.br, PLT-ABCD-1234&#10;Bruno Lima, bruno@ufba.br&#10;ALUNO-003" required></textarea>
+          <textarea id="impLista" placeholder="Ana Silva, ana@ufba.br&#10;Bruno Lima, bruno@ufba.br" required></textarea>
           <div style="margin-top:8px" class="row-left">
-            <button type="submit">Salvar turma no servidor</button>
+            <button type="submit">Gerar códigos, salvar turma e baixar CSV</button>
             <label class="muted" style="display:flex;gap:6px;align-items:center">
               <input id="impForcar" type="checkbox"> Autorizar exceção (acima de 55/turma ou 110/semestre)
             </label>
@@ -1075,23 +1075,33 @@ $('#fImpCod').onsubmit = async (e) => {
   const raw = $('#impLista').value.split(/\\r?\\n/).map((s) => s.trim()).filter(Boolean);
   if (!turma || !raw.length) return;
   try {
-    const alunos = raw.map((linha) => {
+    const usados = new Set();
+    const alunos = [];
+    for (const linha of raw) {
       const sep = linha.includes(';') ? ';' : ',';
       const cols = linha.split(sep).map((c) => c.trim());
-      if (cols.length >= 3) {
-        return { nome_aluno: cols[0], email_aluno: cols[1], codigo: cols[2].toUpperCase() };
-      }
-      if (cols.length === 2 && cols[1].includes('@')) {
-        return { nome_aluno: cols[0], email_aluno: cols[1], codigo: prefixo + '-' + blocoAleatorio(4) + '-' + blocoAleatorio(4) };
-      }
-      return { codigo: cols[0].toUpperCase(), nome_aluno: '', email_aluno: '' };
+      let cod = '';
+      do {
+        cod = prefixo + '-' + blocoAleatorio(4) + '-' + blocoAleatorio(4);
+      } while (usados.has(cod));
+      usados.add(cod);
+      const hash = await sha256HexBrowser(cod.toUpperCase());
+      alunos.push({ nome_aluno: cols[0] || '', email_aluno: cols[1] || '', cod, hash });
+    }
+    const r = await api('/api/admin/codigos', {
+      method: 'POST',
+      body: JSON.stringify({
+        turma,
+        alunos: alunos.map((a) => ({ nome_aluno: a.nome_aluno, email_aluno: a.email_aluno, hash: a.hash })),
+        forcar,
+      }),
     });
-    const r = await api('/api/admin/codigos', { method: 'POST', body: JSON.stringify({ turma, alunos, forcar }) });
+    const mapaId = new Map((r.criados || []).map((c) => [c.hash, c.id_publico]));
     const slug = turma.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const linhasCsv = ['Nome,E-mail,Código,Turma']
-      .concat(alunos.map((a) => [csvCellLocal(a.nome_aluno), csvCellLocal(a.email_aluno), csvCellLocal(a.codigo), csvCellLocal(turma)].join(',')));
+    const linhasCsv = ['ID Público,Nome,E-mail,Código de Acesso,Turma']
+      .concat(alunos.map((a) => [csvCellLocal(mapaId.get(a.hash) || ''), csvCellLocal(a.nome_aluno), csvCellLocal(a.email_aluno), csvCellLocal(a.cod), csvCellLocal(turma)].join(',')));
     baixarArquivo('codigos-' + slug + '.csv', '\\uFEFF' + linhasCsv.join('\\r\\n'));
-    setMsg($('#impMsg'), 'ok', r.novos + ' novos alunos cadastrados (' + r.ja_existiam + ' atualizados). Total turma: ' + r.total_turma + '/' + r.limite_turma + '. Lista de códigos baixada!');
+    setMsg($('#impMsg'), 'ok', r.novos + ' novos alunos cadastrados. Total turma: ' + r.total_turma + '/' + r.limite_turma + '. CSV de distribuição baixado (guarde em local seguro)!');
     $('#impLista').value = '';
     await carregarResumo();
   } catch (err) {
