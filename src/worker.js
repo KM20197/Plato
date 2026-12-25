@@ -182,6 +182,14 @@ export default {
       try { dados = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
       const erros = validarModulo(dados);
       if (erros.length) return resposta(400, { erro: erros.join(' ') });
+      const avisos = detectarAvisosLetras(dados);
+      if (avisos.length && !dados?.confirmar_avisos) {
+        return resposta(409, {
+          erro: 'Encontradas referências a letras (A–D) nos textos. Confirme os avisos para publicar mesmo assim.',
+          avisos,
+          requer_confirmacao: true,
+        });
+      }
       try { return await publicarModulo(env.DB, dados); }
       catch (e) { console.error(e); return resposta(500, { erro: 'Falha ao gravar. Nada foi publicado.' }); }
     }
@@ -259,6 +267,31 @@ export default {
 };
 
 // ---------------- ETAPA 1 (v2) ----------------
+
+// Item 2: Aviso sem flag /i global, sem "item", cobrindo listas (A e C, A, B e C, A ou D, A/B).
+const REGEX_REF_LETRA = /(?:[Aa]lternativas?|[Oo]p[çc](?:[ãa]o|[õo]es)|[Ll]etras?)\s+[A-D](?:(?:\s*(?:,|\/|\be\b|\bou\b)\s*)[A-D])*(?![a-zA-ZÀ-ÿ])/g;
+
+function detectarAvisosLetras(d) {
+  const avisos = [];
+  const checar = (campo, txt) => {
+    const matches = String(txt ?? '').match(REGEX_REF_LETRA);
+    if (matches?.length) {
+      avisos.push(`${campo}: "${[...new Set(matches)].join('", "')}"`);
+    }
+  };
+  for (const q of (Array.isArray(d?.questoes) ? d.questoes : [])) {
+    const id = q?.id || '?';
+    checar(`${id}.enunciado`, q?.enunciado);
+    checar(`${id}.justificativa_esperada`, q?.justificativa_esperada);
+    for (const l of LETRAS) {
+      const a = q?.alternativas?.[l];
+      if (!a) continue;
+      checar(`${id}.alt_${l}.texto`, a.texto);
+      checar(`${id}.alt_${l}.confronto`, a.confronto);
+    }
+  }
+  return avisos;
+}
 
 function validarModulo(d) {
   const erros = [];
@@ -520,10 +553,10 @@ async function registrarEscolhaInicial(request, env, sessao) {
   const tentativaId = crypto.randomUUID();
   await db.prepare(
     `INSERT INTO tentativas
-      (id, codigo_hash, questao_id, escolha_inicial, justificativa, confronto, origem_confronto, tempo_resposta_seg, colou_texto, trocas_aba, situacao)
-     VALUES (?,?,?,?,?,?,?,?,?,?, 'confronto')`
+      (id, codigo_hash, questao_id, escolha_inicial, justificativa, confronto, origem_confronto, ordem_visual, tempo_resposta_seg, colou_texto, trocas_aba, situacao)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?, 'confronto')`
   ).bind(
-    tentativaId, sessao.hash, q.id, letraReal, just, conf.texto, conf.origem,
+    tentativaId, sessao.hash, q.id, letraReal, just, conf.texto, conf.origem, JSON.stringify(ordem),
     Number.isFinite(Number(tempo_resposta_seg)) ? Math.max(0, Math.round(Number(tempo_resposta_seg))) : null,
     colou_texto ? 1 : 0,
     Number.isFinite(Number(trocas_aba)) ? Math.max(0, Math.round(Number(trocas_aba))) : 0

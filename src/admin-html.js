@@ -781,12 +781,12 @@ function renderDetalhesEstudante(codigoKey) {
       <p class="muted" style="margin:0 0 8px"><strong>Gabarito esperado:</strong> \${esc(it.justificativa_esperada)}\${it.conceitos_chave ? ' <em>(Conceitos: ' + esc(it.conceitos_chave) + ')</em>' : ''}</p>
       <div class="rev-grid">
         <div class="callout" style="margin:0">
-          <strong>Escolha inicial: \${esc(it.escolha_inicial)} (valor \${it.valor_inicial})</strong><br>
+          <strong>Escolha inicial: \${esc(it.escolha_inicial_rotulo || it.escolha_inicial)} (valor \${it.valor_inicial})</strong><br>
           <span>\${esc(it.justificativa)}</span>
         </div>
         <div class="callout" style="margin:0;border-left-color:var(--navy)">
           <strong>Confronto (\${esc(it.origem_confronto || '—')}):</strong> \${esc(it.confronto)}<br>
-          <strong>Escolha final: \${esc(it.escolha_final)} (valor \${it.valor_final})</strong><br>
+          <strong>Escolha final: \${esc(it.escolha_final_rotulo || it.escolha_final)} (valor \${it.valor_final})</strong><br>
           <span>\${esc(it.replica)}</span>
         </div>
       </div>

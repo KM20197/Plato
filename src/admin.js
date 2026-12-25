@@ -375,7 +375,7 @@ export async function listarExcecoes(db, url) {
   binds.push(limite);
 
   const { results } = await db.prepare(
-    `SELECT t.id AS tentativa_id, t.codigo_hash, c.turma, c.codigo_exibicao, c.nome_aluno, c.email_aluno,
+    `SELECT t.id AS tentativa_id, t.codigo_hash, t.ordem_visual, c.turma, c.codigo_exibicao, c.nome_aluno, c.email_aluno,
             q.modulo_id, m.titulo AS modulo_titulo,
             q.ordem, q.enunciado, q.conceitos_chave, q.justificativa_esperada,
             t.escolha_inicial, ai.valor AS valor_inicial, ai.texto AS texto_inicial,
@@ -401,6 +401,16 @@ export async function listarExcecoes(db, url) {
      LIMIT ?`
   ).bind(...binds).all();
 
+  const letrasVis = ['A', 'B', 'C', 'D'];
+  const formatarLetra = (letraPlan, ordemJson) => {
+    if (!letraPlan) return '';
+    let ordem = null;
+    if (ordemJson) { try { ordem = JSON.parse(ordemJson); } catch {} }
+    if (!Array.isArray(ordem)) return letraPlan;
+    const idx = ordem.indexOf(letraPlan);
+    if (idx === -1) return letraPlan;
+    return `${letrasVis[idx]} (${letraPlan})`;
+  };
   const itens = results.map((r) => ({
     tentativa_id: r.tentativa_id,
     turma: r.turma,
@@ -415,9 +425,11 @@ export async function listarExcecoes(db, url) {
     conceitos_chave: r.conceitos_chave,
     justificativa_esperada: r.justificativa_esperada,
     escolha_inicial: r.escolha_inicial,
+    escolha_inicial_rotulo: formatarLetra(r.escolha_inicial, r.ordem_visual),
     valor_inicial: r.valor_inicial,
     texto_inicial: r.texto_inicial,
     escolha_final: r.escolha_final,
+    escolha_final_rotulo: formatarLetra(r.escolha_final, r.ordem_visual),
     valor_final: r.valor_final,
     texto_final: r.texto_final,
     justificativa: r.justificativa,
