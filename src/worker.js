@@ -784,7 +784,7 @@ async function consultarResultado(db, sessao, moduloId) {
             ai.valor AS valor_inicial, af.valor AS valor_final,
             ac.texto AS texto_correto,
             av.nota, av.niveis_sugeridos, av.niveis_validados, av.publicado_em, av.validado_em, av.contestacao,
-            av.feedback_formativo
+            av.resposta_docente, av.feedback_formativo
      FROM tentativas t
      JOIN questoes q ON q.id = t.questao_id
      JOIN alternativas ai ON ai.questao_id = t.questao_id AND ai.letra = t.escolha_inicial
@@ -866,6 +866,7 @@ async function consultarResultado(db, sessao, moduloId) {
       criterios,
       feedback_formativo: feedbackFormativo,
       contestacao: r.contestacao,
+      resposta_docente: r.resposta_docente || null,
       pode_contestar: podeContestar,
     };
     if (gabaritoLiberado) {

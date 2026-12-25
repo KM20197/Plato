@@ -822,8 +822,11 @@ function renderDetalhesEstudante(codigoKey) {
           </div>\`;
         }).join('')}
       </div>
-      <label class="muted">Observação do docente (opcional)<br>
-        <input type="text" data-obs style="width:100%;margin-top:3px" maxlength="400" value="\${esc(it.niveis_validados?.observacao || '')}" placeholder="Ex.: Ajustado critério de dados após conferir cálculo citado.">
+      <label class="muted">Resposta do docente ao estudante (\${it.contestacao ? 'obrigatória para contestação' : 'opcional'})<br>
+        <input type="text" data-resp-doc style="width:100%;margin-top:3px" maxlength="1000" value="\${esc(it.resposta_docente || '')}" placeholder="Ex.: Revisado conforme o critério de dados do caso.">
+      </label>
+      <label class="muted" style="display:block;margin-top:6px">Observação interna (opcional)<br>
+        <input type="text" data-obs style="width:100%;margin-top:3px" maxlength="400" value="\${esc(it.niveis_validados?.observacao || '')}" placeholder="Ex.: Nota interna de auditoria.">
       </label>
       <div class="row" style="margin-top:10px">
         <span class="muted" data-rev-msg></span>
@@ -878,8 +881,9 @@ function renderDetalhesEstudante(codigoKey) {
         btnAprovar.disabled = true; btnSalvar.disabled = true;
         try {
           const obs = card.querySelector('[data-obs]').value.trim();
+          const resposta_docente = card.querySelector('[data-resp-doc]').value.trim();
           const r = await api('/api/admin/avaliacoes/' + encodeURIComponent(tid) + '/validar', {
-            method: 'POST', body: JSON.stringify({ aprovar_sugestao: true, observacao: obs }),
+            method: 'POST', body: JSON.stringify({ aprovar_sugestao: true, observacao: obs, resposta_docente }),
           });
           msgEl.textContent = 'Aprovada! Nota final: ' + r.nota.toFixed(1);
           msgEl.className = 'msg-ok';
@@ -897,8 +901,9 @@ function renderDetalhesEstudante(codigoKey) {
         const niveis = {};
         CRITERIOS.forEach((c) => { niveis[c.chave] = Number(card.querySelector('[data-niv="' + c.chave + '"]').value); });
         const obs = card.querySelector('[data-obs]').value.trim();
+        const resposta_docente = card.querySelector('[data-resp-doc]').value.trim();
         const r = await api('/api/admin/avaliacoes/' + encodeURIComponent(tid) + '/validar', {
-          method: 'POST', body: JSON.stringify({ niveis, observacao: obs }),
+          method: 'POST', body: JSON.stringify({ niveis, observacao: obs, resposta_docente }),
         });
         msgEl.textContent = 'Salvo! Nota final: ' + r.nota.toFixed(1);
         msgEl.className = 'msg-ok';

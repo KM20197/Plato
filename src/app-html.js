@@ -487,6 +487,7 @@ function renderResultadoHtml(moduloId, r) {
             <strong>Gabarito comentado:</strong> \${esc(it.gabarito.texto_correto)}<br>
             <span class="muted">\${esc(it.gabarito.justificativa_esperada)}</span>
           </div>\` : ''}
+        \${it.resposta_docente ? '<div class="callout gabarito" style="margin-top:8px"><strong>Resposta do docente:</strong> ' + esc(it.resposta_docente) + '</div>' : ''}
         \${it.contestacao ? '<p class="muted" style="margin-top:8px"><em>Contestação registrada: ' + esc(it.contestacao) + '</em></p>' : (it.pode_contestar ? \`
           <details style="margin-top:8px"><summary style="cursor:pointer;color:var(--primary);font-weight:600">Contestar esta avaliação (prazo de 7 dias)</summary>
             <textarea data-ct="\${esc(it.tentativa_id)}" maxlength="1000" placeholder="Indique qual critério da rubrica você contesta e o trecho da sua resposta (20 a 1.000 caracteres)..."></textarea>

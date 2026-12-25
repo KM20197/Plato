@@ -555,6 +555,16 @@ export async function obterResumoPainel(env, url) {
   });
 }
 
+const CLAUSULA_VALIDAR_TODAS = `
+  t.situacao != 'confronto'
+  AND av.validado_em IS NULL
+  AND (av.flag_revisao = 1 OR t.situacao = 'sugerida')
+  AND av.nota IS NOT NULL
+  AND (av.contestacao IS NULL OR av.contestacao = '')
+  AND COALESCE(av.motivo_flag, '') NOT LIKE '%heuristica_prompt_injection%'
+  AND COALESCE(av.motivo_flag, '') NOT LIKE '%alerta_manipulacao%'
+`;
+
 export async function listarExcecoes(db, url) {
   const filtro = (url.searchParams.get('filtro') || 'pendentes').trim();
   const moduloFiltro = (url.searchParams.get('modulo_id') || '').trim();
@@ -585,7 +595,7 @@ export async function listarExcecoes(db, url) {
             t.tempo_resposta_seg, t.colou_texto, t.trocas_aba, t.situacao, t.criado_em,
             av.modelo, av.niveis_sugeridos, av.niveis_validados, av.nota,
             av.flag_revisao, av.motivo_flag, av.publicado_em, av.validado_em,
-            av.contestacao, av.contestado_em
+            av.contestacao, av.contestado_em, av.resposta_docente
      FROM tentativas t
      JOIN questoes q ON q.id = t.questao_id
      JOIN modulos m ON m.id = q.modulo_id AND m.versao = q.versao
@@ -653,9 +663,19 @@ export async function listarExcecoes(db, url) {
     validado_em: r.validado_em,
     contestacao: r.contestacao,
     contestado_em: r.contestado_em,
+    resposta_docente: r.resposta_docente || '',
   }));
 
-  return resposta(200, { filtro, total: itens.length, itens });
+  const { n: elegiveisValidarTodas } = await db.prepare(
+    `SELECT COUNT(*) AS n FROM tentativas t JOIN avaliacoes av ON av.tentativa_id = t.id WHERE ${CLAUSULA_VALIDAR_TODAS}`
+  ).first();
+
+  return resposta(200, {
+    filtro,
+    total: itens.length,
+    elegiveis_validar_todas: Number(elegiveisValidarTodas || 0),
+    itens,
+  });
 }
 
 export async function validarTentativaDocente(request, db, tentativaId) {
@@ -663,7 +683,8 @@ export async function validarTentativaDocente(request, db, tentativaId) {
   try { body = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
 
   const reg = await db.prepare(
-    `SELECT t.id, t.escolha_final, af.valor AS valor_final, av.niveis_sugeridos, av.publicado_em, av.modelo
+    `SELECT t.id, t.escolha_final, af.valor AS valor_final, av.niveis_sugeridos, av.publicado_em, av.modelo,
+            av.contestacao, av.resposta_docente
      FROM tentativas t
      LEFT JOIN alternativas af ON af.questao_id = t.questao_id AND af.letra = t.escolha_final
      LEFT JOIN avaliacoes av ON av.tentativa_id = t.id
@@ -674,6 +695,13 @@ export async function validarTentativaDocente(request, db, tentativaId) {
   if (!reg.escolha_final || reg.valor_final === null || reg.valor_final === undefined) {
     return resposta(409, { erro: 'Tentativa ainda não possui escolha final concluída.' });
   }
+
+  // Item 1 (Prompt B): resposta_docente obrigatória ao resolver contestação; nunca copia observacao da IA.
+  const respostaDocenteRaw = body?.resposta_docente !== undefined ? String(body.resposta_docente ?? '').trim().slice(0, 1000) : '';
+  if (reg.contestacao && !respostaDocenteRaw) {
+    return resposta(400, { erro: 'A resposta do docente (resposta_docente) é obrigatória ao resolver uma contestação.' });
+  }
+  const respostaDocenteFinal = respostaDocenteRaw || (reg.resposta_docente || null);
 
   const sugerido = extrairMapaNiveis(reg.niveis_sugeridos);
   let criteriosEntrada = null;
@@ -715,16 +743,19 @@ export async function validarTentativaDocente(request, db, tentativaId) {
 
   await db.batch([
     db.prepare(
-      `INSERT INTO avaliacoes (tentativa_id, modelo, niveis_validados, nota, flag_revisao, motivo_flag, publicado_em, validado_em)
-       VALUES (?, ?, ?, ?, 0, NULL, ?, ?)
+      `INSERT INTO avaliacoes (tentativa_id, modelo, niveis_validados, nota, flag_revisao, motivo_flag, publicado_em, validado_em, resposta_docente, status_ia, ia_lock_em)
+       VALUES (?, ?, ?, ?, 0, NULL, ?, ?, ?, 'validado', NULL)
        ON CONFLICT(tentativa_id) DO UPDATE SET
          niveis_validados = excluded.niveis_validados,
          nota = excluded.nota,
          flag_revisao = 0,
          motivo_flag = NULL,
          publicado_em = COALESCE(avaliacoes.publicado_em, excluded.publicado_em),
-         validado_em = excluded.validado_em`
-    ).bind(reg.id, reg.modelo || 'docente', niveisValidadosJson, calculo.nota, publicadoEm, agora),
+         validado_em = excluded.validado_em,
+         resposta_docente = COALESCE(excluded.resposta_docente, avaliacoes.resposta_docente),
+         status_ia = 'validado',
+         ia_lock_em = NULL`
+    ).bind(reg.id, reg.modelo || 'docente', niveisValidadosJson, calculo.nota, publicadoEm, agora, respostaDocenteFinal),
     db.prepare("UPDATE tentativas SET situacao = 'validada' WHERE id = ?").bind(reg.id),
   ]);
 
@@ -734,20 +765,20 @@ export async function validarTentativaDocente(request, db, tentativaId) {
     nota: calculo.nota,
     pontos_escolha: calculo.pontos_escolha,
     pontos_justificativa: calculo.pontos_justificativa,
+    resposta_docente: respostaDocenteFinal || '',
     validado_em: agora,
   });
 }
 
 export async function validarTodasContestacoes(db) {
-  // Usa exatamente o mesmo filtro de GET /api/admin/excecoes?filtro=pendentes
+  // Item 1 (Prompt B): apenas exceções técnicas com nota, sem contestação aberta e sem prompt injection/manipulação.
   const { results } = await db.prepare(
     `SELECT t.id AS tentativa_id, av.nota, av.niveis_sugeridos, av.niveis_validados, av.publicado_em,
             af.valor AS valor_final
      FROM tentativas t
-     LEFT JOIN avaliacoes av ON av.tentativa_id = t.id
+     JOIN avaliacoes av ON av.tentativa_id = t.id
      LEFT JOIN alternativas af ON af.questao_id = t.questao_id AND af.letra = t.escolha_final
-     WHERE t.situacao != 'confronto'
-       AND (av.flag_revisao = 1 OR t.situacao = 'sugerida' OR (av.contestacao IS NOT NULL AND av.validado_em IS NULL))`
+     WHERE ${CLAUSULA_VALIDAR_TODAS}`
   ).all();
 
   const agora = new Date().toISOString();
@@ -767,13 +798,13 @@ export async function validarTodasContestacoes(db) {
       pontos_escolha: calculo.pontos_escolha,
       pontos_justificativa: calculo.pontos_justificativa,
       criterios: calculo.criterios,
-      observacao: base.observacao || 'Validado em lote pelo docente.',
+      observacao: '',
     });
     cmds.push(
       db.prepare(
         `UPDATE avaliacoes
          SET niveis_validados = ?, nota = ?, flag_revisao = 0, motivo_flag = NULL,
-             publicado_em = COALESCE(publicado_em, ?), validado_em = ?
+             publicado_em = COALESCE(publicado_em, ?), validado_em = ?, status_ia = 'validado', ia_lock_em = NULL
          WHERE tentativa_id = ?`
       ).bind(niveisValidadosJson, calculo.nota, agora, agora, r.tentativa_id),
       db.prepare("UPDATE tentativas SET situacao = 'validada' WHERE id = ?").bind(r.tentativa_id)
@@ -783,6 +814,7 @@ export async function validarTodasContestacoes(db) {
 
   if (cmds.length) await db.batch(cmds);
   return resposta(200, {
+    total_elegiveis: results.length,
     total_abertas: results.length,
     validadas,
     atualizadas: validadas,
