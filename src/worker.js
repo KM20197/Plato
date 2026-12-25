@@ -17,9 +17,10 @@ import {
   gerarLoteCalibracao,
   listarExcecoes,
   obterResumoPainel,
-  obterStatusLgpd,
+  obterStatusLgpdAsync,
   regenerarCodigoAluno,
   regenerarCodigosTurma,
+  salvarFimSemestre,
   validarTentativaDocente,
   validarTodasContestacoes,
 } from './admin.js';
@@ -207,7 +208,7 @@ export default {
       return new Response(MANIFEST_JSON, { headers: { 'Content-Type': 'application/manifest+json; charset=utf-8' } });
     }
     if (method === 'GET' && path === '/api/privacidade') {
-      const lgpd = obterStatusLgpd(env);
+      const lgpd = await obterStatusLgpdAsync(env);
       return resposta(200, {
         controlador: lgpd.controlador,
         contato: lgpd.contato,
@@ -245,6 +246,7 @@ export default {
 
       if (path === '/api/admin/codigos' && method === 'POST') return await cadastrarCodigos(request, env);
       if (path === '/api/admin/resumo' && method === 'GET') return await obterResumoPainel(env, url);
+      if (path === '/api/admin/configuracoes/fim-semestre' && (method === 'PATCH' || method === 'POST')) return await salvarFimSemestre(request, env);
       if (path === '/api/admin/excecoes' && method === 'GET') return await listarExcecoes(env.DB, url);
       if (path === '/api/admin/excecoes/validar-todas' && method === 'POST') return await validarTodasContestacoes(env.DB);
       const mRep = /^\/api\/admin\/excecoes\/([a-zA-Z0-9_-]+)\/reprocessar$/.exec(path);

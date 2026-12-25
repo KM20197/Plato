@@ -198,21 +198,53 @@ export async function cadastrarCodigos(request, env) {
   });
 }
 
-export function obterStatusLgpd(env) {
+export function dataIsoRealValida(str) {
+  const s = String(str ?? '').trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return false;
+  const ano = Number(m[1]);
+  const mes = Number(m[2]);
+  const dia = Number(m[3]);
+  if (mes < 1 || mes > 12 || dia < 1 || dia > 31) return false;
+  const dt = new Date(Date.UTC(ano, mes - 1, dia));
+  return dt.getUTCFullYear() === ano && (dt.getUTCMonth() + 1) === mes && dt.getUTCDate() === dia;
+}
+
+export async function obterFimSemestreConfigurado(env) {
+  try {
+    if (env?.DB) {
+      const row = await env.DB.prepare("SELECT valor FROM configuracoes WHERE chave = 'fim_semestre'").first();
+      if (row?.valor && dataIsoRealValida(row.valor)) {
+        return { valor: row.valor, origem: 'd1' };
+      }
+    }
+  } catch { /* fallback para env se tabela ainda não existir */ }
+  const envVal = String(env?.FIM_SEMESTRE ?? '').trim();
+  if (envVal && !Number.isNaN(Date.parse(envVal))) {
+    const iso = envVal.slice(0, 10);
+    return { valor: dataIsoRealValida(iso) ? iso : envVal, origem: 'env' };
+  }
+  return { valor: null, origem: null };
+}
+
+export function obterStatusLgpd(env, fimSemestreOverride = undefined) {
   const controlador = String(env?.CONTROLADOR_LGPD ?? '').trim();
   const contato = String(env?.CONTATO_LGPD ?? '').trim();
   const baseLegal = String(env?.BASE_LEGAL_LGPD ?? '').trim();
-  const fimSemestre = String(env?.FIM_SEMESTRE ?? '').trim();
+  const fimSemestreRaw = fimSemestreOverride !== undefined
+    ? String(fimSemestreOverride ?? '').trim()
+    : String(env?.FIM_SEMESTRE ?? '').trim();
+  const fimValido = Boolean(fimSemestreRaw && !Number.isNaN(Date.parse(fimSemestreRaw)));
   const faltando = [];
   if (!controlador) faltando.push('CONTROLADOR_LGPD');
   if (!contato) faltando.push('CONTATO_LGPD');
   if (!baseLegal) faltando.push('BASE_LEGAL_LGPD');
-  if (!fimSemestre || Number.isNaN(Date.parse(fimSemestre))) faltando.push('FIM_SEMESTRE');
+  if (!fimValido) faltando.push('FIM_SEMESTRE');
 
   let retencaoLimite = null;
   let retencaoVencida = false;
-  if (fimSemestre && !Number.isNaN(Date.parse(fimSemestre))) {
-    const dt = new Date(fimSemestre);
+  if (fimValido) {
+    const dt = new Date(fimSemestreRaw.length === 10 ? `${fimSemestreRaw}T23:59:59.000Z` : fimSemestreRaw);
     dt.setUTCMonth(dt.getUTCMonth() + 12);
     retencaoLimite = dt.toISOString();
     retencaoVencida = Date.now() > dt.getTime();
@@ -222,12 +254,41 @@ export function obterStatusLgpd(env) {
     controlador: controlador || null,
     contato: contato || null,
     base_legal: baseLegal || null,
-    fim_semestre: fimSemestre && !Number.isNaN(Date.parse(fimSemestre)) ? fimSemestre : null,
+    fim_semestre: fimValido ? fimSemestreRaw : null,
     retencao_limite: retencaoLimite,
     retencao_vencida: retencaoVencida,
     gemini_ativo: String(env?.GEMINI_PLANO_PAGO ?? '').trim() === 'true',
     faltando,
   };
+}
+
+export async function obterStatusLgpdAsync(env) {
+  const cfg = await obterFimSemestreConfigurado(env);
+  const st = obterStatusLgpd(env, cfg.valor);
+  return { ...st, fim_semestre_origem: cfg.origem };
+}
+
+export async function salvarFimSemestre(request, env) {
+  let b;
+  try { b = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
+  const data = String(b?.fim_semestre ?? b?.data ?? '').trim();
+  if (!dataIsoRealValida(data)) {
+    return resposta(400, { erro: 'Informe uma data real no formato AAAA-MM-DD.' });
+  }
+  const db = env.DB;
+  const anterior = await db.prepare("SELECT valor FROM configuracoes WHERE chave = 'fim_semestre'").first();
+  const agora = new Date().toISOString();
+  await db.batch([
+    db.prepare(
+      `INSERT INTO configuracoes (chave, valor, atualizado_em) VALUES ('fim_semestre', ?, ?)
+       ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor, atualizado_em = excluded.atualizado_em`
+    ).bind(data, agora),
+    db.prepare(
+      'INSERT INTO log_admin (entidade, entidade_id, acao, dados_anteriores) VALUES (?, ?, ?, ?)'
+    ).bind('configuracoes', 'fim_semestre', 'definir_fim_semestre', JSON.stringify({ antes: anterior?.valor ?? null, depois: data })),
+  ]);
+  const lgpd = await obterStatusLgpdAsync(env);
+  return resposta(200, { ok: true, fim_semestre: data, lgpd });
 }
 
 export async function excluirAluno(db, idPublico) {
@@ -603,7 +664,7 @@ export async function obterResumoPainel(env, url) {
       max_alunos_semestre: maxSemestre,
       total_codigos_semestre: Number(totalCodigosSemestre),
     },
-    lgpd: obterStatusLgpd(env),
+    lgpd: await obterStatusLgpdAsync(env),
     modulos,
     turmas,
     fila: {
