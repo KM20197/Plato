@@ -66,13 +66,16 @@ async function hmacHex(segredo, texto) {
   return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+// Item 8 / Prompt B Item 3: SESSION_SECRET estrito, sem fallback (nunca ADMIN_TOKEN).
 function segredoSessao(env) {
-  return env.SESSION_SECRET || env.ADMIN_TOKEN || '';
+  return String(env?.SESSION_SECRET ?? '').trim();
 }
 
 async function criarTokenSessao(env, payload) {
+  const segredo = segredoSessao(env);
+  if (!segredo) throw new Error('SESSION_SECRET não configurado no servidor.');
   const corpo = toBase64Url(JSON.stringify(payload));
-  const ass = await hmacHex(segredoSessao(env), corpo);
+  const ass = await hmacHex(segredo, corpo);
   return `${corpo}.${ass}`;
 }
 
@@ -263,15 +266,35 @@ export default {
     }
 
     if (path === '/api/entrar' && method === 'POST') {
+      const segredo = segredoSessao(env);
+      if (!segredo) return resposta(500, { erro: 'SESSION_SECRET não configurado no servidor.' });
       let body;
       try { body = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
       const codigo = String(body?.codigo ?? '').trim().toUpperCase();
       if (!body?.aceite_privacidade) return resposta(400, { erro: 'É obrigatório confirmar ciência do aviso de privacidade e IA.' });
       if (!codigo) return resposta(400, { erro: 'Informe o código individual.' });
+
+      // Rate limit: 100 falhas por IP (somente HMAC) em 15 minutos; limpa registros > 24h.
+      const ipBruto = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() || 'desconhecido';
+      const ipHmac = await hmacHex(segredo, ipBruto);
+      await env.DB.prepare("DELETE FROM login_falhas WHERE criado_em < datetime('now', '-24 hours')").run();
+      const { n: falhas } = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM login_falhas WHERE ip_hmac = ? AND criado_em >= datetime('now', '-15 minutes')"
+      ).bind(ipHmac).first();
+      if (Number(falhas || 0) >= 100) {
+        return new Response(JSON.stringify({ erro: 'Muitas tentativas inválidas. Aguarde 15 minutos.' }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json', 'Retry-After': '900' },
+        });
+      }
+
       // Item 6: login consulta EXCLUSIVAMENTE hash_acesso (nunca hash).
       const hash = await sha256Hex(codigo);
       const reg = await env.DB.prepare('SELECT hash, turma, id_publico, sessao_rev FROM codigos WHERE hash_acesso = ?').bind(hash).first();
-      if (!reg) return resposta(401, { erro: 'Código não encontrado.' });
+      if (!reg) {
+        await env.DB.prepare('INSERT INTO login_falhas (ip_hmac) VALUES (?)').bind(ipHmac).run();
+        return resposta(401, { erro: 'Código não encontrado.' });
+      }
       const exp = Math.floor(Date.now() / 1000) + TTL_SESSAO_SEG;
       const token = await criarTokenSessao(env, {
         hash: reg.hash,
@@ -477,9 +500,11 @@ async function iniciarOuRetomarModulo(env, sessao, moduloId) {
   if (!ses) {
     const iniciadoEm = new Date(agora).toISOString();
     await db.prepare(
-      'INSERT INTO sessoes_modulo (codigo_hash, modulo_id, versao, iniciado_em) VALUES (?,?,?,?)'
+      'INSERT OR IGNORE INTO sessoes_modulo (codigo_hash, modulo_id, versao, iniciado_em) VALUES (?,?,?,?)'
     ).bind(sessao.hash, m.id, m.versao, iniciadoEm).run();
-    ses = { iniciado_em: iniciadoEm };
+    ses = await db.prepare(
+      'SELECT * FROM sessoes_modulo WHERE codigo_hash = ? AND modulo_id = ? AND versao = ?'
+    ).bind(sessao.hash, m.id, m.versao).first();
   }
 
   const expiraMs = Math.min(
@@ -535,7 +560,7 @@ async function iniciarOuRetomarModulo(env, sessao, moduloId) {
     questao: { id: pendente.id, enunciado: pendente.enunciado, alternativas: alternativasVisuais },
   };
 
-  if (tExist && tExist.situacao === 'confronto') {
+  if (tExist && tExist.situacao === 'confronto' && tExist.confronto) {
     return resposta(200, {
       ...basePayload,
       etapa: 'confronto',
@@ -576,9 +601,6 @@ async function registrarEscolhaInicial(request, env, sessao) {
   const expiraMs = Math.min(Date.parse(q.iniciado_em) + q.duracao_min * 60 * 1000, q.fecha_em ? Date.parse(q.fecha_em) : Infinity);
   if (Date.now() > expiraMs) return resposta(403, { erro: 'Tempo individual encerrado.' });
 
-  const jaExiste = await db.prepare('SELECT id FROM tentativas WHERE codigo_hash = ? AND questao_id = ?').bind(sessao.hash, q.id).first();
-  if (jaExiste) return resposta(409, { erro: 'Esta questão já possui escolha inicial registrada.' });
-
   const { results: alts } = await db.prepare('SELECT letra, texto, confronto FROM alternativas WHERE questao_id = ?').bind(q.id).all();
   const ordem = await ordemAlternativas(sessao.hash, q.id, alts.map((a) => a.letra));
   if (escolha_visual < 0 || escolha_visual >= ordem.length) {
@@ -588,26 +610,60 @@ async function registrarEscolhaInicial(request, env, sessao) {
   const escolhida = alts.find((a) => a.letra === letraReal);
   const outras = alts.filter((a) => a.letra !== letraReal);
 
-  const conf = await gerarConfronto(env, {
-    enunciado: q.enunciado,
-    alternativaLetra: LETRAS[escolha_visual],
-    alternativaTexto: escolhida.texto,
-    outrasAlternativas: outras.map((o) => ({ letra: LETRAS[ordem.indexOf(o.letra)], texto: o.texto })),
-    justificativa: just,
-    confrontoReserva: escolhida.confronto,
-  });
+  // Item 8: reserva atômica no D1 ANTES de chamar a IA (UNIQUE + meta.changes === 1; lease de 2 min)
+  const agoraIso = new Date().toISOString();
+  const limiteLeaseIso = new Date(Date.now() - 2 * 60 * 1000).toISOString();
+  let tentativaId = crypto.randomUUID();
 
-  const tentativaId = crypto.randomUUID();
-  await db.prepare(
-    `INSERT INTO tentativas
-      (id, codigo_hash, questao_id, escolha_inicial, justificativa, confronto, origem_confronto, ordem_visual, tempo_resposta_seg, colou_texto, trocas_aba, situacao)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?, 'confronto')`
+  const resIns = await db.prepare(
+    `INSERT OR IGNORE INTO tentativas
+      (id, codigo_hash, questao_id, escolha_inicial, justificativa, confronto, origem_confronto, ordem_visual, reservado_em, tempo_resposta_seg, colou_texto, trocas_aba, situacao)
+     VALUES (?,?,?,?,?, NULL, NULL, ?, ?, ?, ?, ?, 'confronto')`
   ).bind(
-    tentativaId, sessao.hash, q.id, letraReal, just, conf.texto, conf.origem, JSON.stringify(ordem),
+    tentativaId, sessao.hash, q.id, letraReal, just, JSON.stringify(ordem), agoraIso,
     Number.isFinite(Number(tempo_resposta_seg)) ? Math.max(0, Math.round(Number(tempo_resposta_seg))) : null,
     colou_texto ? 1 : 0,
     Number.isFinite(Number(trocas_aba)) ? Math.max(0, Math.round(Number(trocas_aba))) : 0
   ).run();
+
+  if (!resIns?.meta?.changes) {
+    const existente = await db.prepare(
+      'SELECT id, confronto, reservado_em FROM tentativas WHERE codigo_hash = ? AND questao_id = ?'
+    ).bind(sessao.hash, q.id).first();
+    if (!existente || existente.confronto) {
+      return resposta(409, { erro: 'Esta questão já possui escolha inicial registrada.' });
+    }
+    if (existente.reservado_em && existente.reservado_em > limiteLeaseIso) {
+      return resposta(409, { erro: 'Envio já em processamento. Aguarde alguns segundos.' });
+    }
+    // Reserva expirada (> 2 min): retoma atomicamente
+    const resRec = await db.prepare(
+      `UPDATE tentativas SET escolha_inicial = ?, justificativa = ?, ordem_visual = ?, reservado_em = ?
+       WHERE id = ? AND confronto IS NULL AND (reservado_em IS NULL OR reservado_em <= ?)`
+    ).bind(letraReal, just, JSON.stringify(ordem), agoraIso, existente.id, limiteLeaseIso).run();
+    if (!resRec?.meta?.changes) {
+      return resposta(409, { erro: 'Envio já em processamento. Aguarde alguns segundos.' });
+    }
+    tentativaId = existente.id;
+  }
+
+  let conf;
+  try {
+    conf = await gerarConfronto(env, {
+      enunciado: q.enunciado,
+      alternativaLetra: LETRAS[escolha_visual],
+      alternativaTexto: escolhida.texto,
+      outrasAlternativas: outras.map((o) => ({ letra: LETRAS[ordem.indexOf(o.letra)], texto: o.texto })),
+      justificativa: just,
+      confrontoReserva: escolhida.confronto,
+    });
+  } catch {
+    conf = { texto: escolhida.confronto, origem: 'reserva' };
+  }
+
+  await db.prepare(
+    'UPDATE tentativas SET confronto = ?, origem_confronto = ?, reservado_em = NULL WHERE id = ? AND confronto IS NULL'
+  ).bind(conf.texto, conf.origem, tentativaId).run();
 
   return resposta(201, { tentativa_id: tentativaId, confronto: conf.texto, origem_confronto: conf.origem });
 }
@@ -651,9 +707,13 @@ async function registrarReplicaFinal(request, env, sessao, ctx) {
   }
   const letraFinal = ordem[escolha_visual_final];
 
-  await db.prepare(
-    `UPDATE tentativas SET replica = ?, escolha_final = ?, situacao = 'pendente' WHERE id = ?`
-  ).bind(rep, letraFinal, t.id).run();
+  const resUpd = await db.prepare(
+    `UPDATE tentativas SET replica = ?, escolha_final = ?, situacao = 'pendente'
+     WHERE id = ? AND codigo_hash = ? AND situacao = 'confronto' AND confronto IS NOT NULL`
+  ).bind(rep, letraFinal, t.id, sessao.hash).run();
+  if (!resUpd?.meta?.changes) {
+    return resposta(409, { erro: 'Réplica já registrada ou confronto ainda não concluído.' });
+  }
 
   if (ctx && typeof ctx.waitUntil === 'function') {
     ctx.waitUntil(avaliarUmaTentativa(env, t.id).catch((e) => console.error('Falha na avaliação imediata:', e)));
