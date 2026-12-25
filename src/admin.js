@@ -1197,10 +1197,13 @@ export async function apagarRespostas(request, db) {
   }
 
   let cmds = [];
+  let idxAv = 0, idxTent = 0, idxSes = 0, idxCod = -1;
   if (escopo === 'modulo') {
     if (!moduloId) return resposta(400, { erro: 'Informe o modulo_id.' });
     if (apagarCodigos) return resposta(400, { erro: 'Não é possível apagar códigos ao limpar apenas um módulo.' });
     cmds = [
+      db.prepare('DELETE FROM calibracao_amostras WHERE modulo_id = ?').bind(moduloId),
+      db.prepare('DELETE FROM calibracao_lotes WHERE modulo_id = ?').bind(moduloId),
       db.prepare(
         `DELETE FROM avaliacoes WHERE tentativa_id IN (
           SELECT t.id FROM tentativas t JOIN questoes q ON q.id = t.questao_id WHERE q.modulo_id = ?
@@ -1213,9 +1216,15 @@ export async function apagarRespostas(request, db) {
       ).bind(moduloId),
       db.prepare('DELETE FROM sessoes_modulo WHERE modulo_id = ?').bind(moduloId),
     ];
+    idxAv = 2; idxTent = 3; idxSes = 4;
   } else if (escopo === 'turma') {
     if (!turma) return resposta(400, { erro: 'Informe o nome da turma.' });
     cmds = [
+      db.prepare(
+        `DELETE FROM calibracao_amostras WHERE tentativa_id IN (
+          SELECT t.id FROM tentativas t JOIN codigos c ON c.hash = t.codigo_hash WHERE c.turma = ?
+        )`
+      ).bind(turma),
       db.prepare(
         `DELETE FROM avaliacoes WHERE tentativa_id IN (
           SELECT t.id FROM tentativas t JOIN codigos c ON c.hash = t.codigo_hash WHERE c.turma = ?
@@ -1232,22 +1241,28 @@ export async function apagarRespostas(request, db) {
         )`
       ).bind(turma),
     ];
+    idxAv = 1; idxTent = 2; idxSes = 3;
     if (apagarCodigos) {
       cmds.push(db.prepare('DELETE FROM codigos WHERE turma = ?').bind(turma));
+      idxCod = 4;
     }
   } else {
     cmds = [
+      db.prepare('DELETE FROM calibracao_amostras'),
+      db.prepare('DELETE FROM calibracao_lotes'),
       db.prepare('DELETE FROM avaliacoes'),
       db.prepare('DELETE FROM tentativas'),
       db.prepare('DELETE FROM sessoes_modulo'),
     ];
+    idxAv = 2; idxTent = 3; idxSes = 4;
     if (apagarCodigos) {
       cmds.push(db.prepare('DELETE FROM codigos'));
+      idxCod = 5;
     }
   }
 
   const results = await db.batch(cmds);
-  const ch = (i) => Number(results[i]?.meta?.changes ?? 0);
+  const ch = (i) => (i >= 0 ? Number(results[i]?.meta?.changes ?? 0) : 0);
 
   return resposta(200, {
     ok: true,
@@ -1255,10 +1270,10 @@ export async function apagarRespostas(request, db) {
     modulo_id: escopo === 'modulo' ? moduloId : null,
     turma: escopo === 'turma' ? turma : null,
     apagados: {
-      avaliacoes: ch(0),
-      tentativas: ch(1),
-      sessoes_modulo: ch(2),
-      codigos: apagarCodigos && escopo !== 'modulo' ? ch(3) : 0,
+      avaliacoes: ch(idxAv),
+      tentativas: ch(idxTent),
+      sessoes_modulo: ch(idxSes),
+      codigos: idxCod >= 0 ? ch(idxCod) : 0,
     },
   });
 }
