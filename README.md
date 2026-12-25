@@ -1,7 +1,7 @@
 # Platão — Tutor Socrático de Decisões em Administração
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25611511.svg)](https://doi.org/10.5281/zenodo.25611511)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25611510.svg)](https://doi.org/10.5281/zenodo.25611510)
 
 Aplicação web responsiva (PWA leve) para o ensino superior de Administração de Empresas, executada sem custo mensal no plano gratuito de **Cloudflare Workers + D1 + Workers AI**.
 
@@ -96,4 +96,4 @@ node scripts/calcular-kappa.mjs calibracao_docente_cega.csv calibracao_ia_chave.
 O script valida o pareamento por `lote_id` e `id_amostra`, aborta se houver coluna `ia_` no arquivo docente e calcula o **kappa ponderado quadrático de Cohen** por critério e global (**Aprovado** se `κ >= 0.70`).
 
 ## Avisos de terceiros, licença e citação
-Consulte [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) para detalhes de licenças de dependências e compatibilidade com MIT. Distribuído sob a [Licença MIT](LICENSE). Consulte [`CITATION.cff`](CITATION.cff) para citação acadêmica — DOI da versão 1.0.0: [`10.5281/zenodo.25611511`](https://doi.org/10.5281/zenodo.25611511) (DOI conceitual: `10.5281/zenodo.25611510`).
+Consulte [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) para detalhes de licenças de dependências e compatibilidade com MIT. Distribuído sob a [Licença MIT](LICENSE). Consulte [`CITATION.cff`](CITATION.cff) para citação acadêmica — DOI conceitual: [`10.5281/zenodo.25611510`](https://doi.org/10.5281/zenodo.25611510) (versão `1.0.0`: `10.5281/zenodo.25611511`).

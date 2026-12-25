@@ -55,7 +55,7 @@ export const APP_HTML = `<!doctype html>
   .quote { font-style:italic; color:var(--muted); display:block; margin-top:2px; font-size:.83rem; }
   .err { color:var(--err); font-weight:600; margin-top:8px; }
   .proto { font-family:ui-monospace,monospace; font-size:1.25rem; letter-spacing:1px; background:var(--soft); color:var(--primary-dark); padding:10px 14px; border-radius:8px; display:inline-block; border:1px solid var(--bd); }
-  .hide { display:none; }
+  .hide { display:none !important; }
   .link-btn { background:none; border:0; padding:0; color:var(--primary); font:inherit; font-weight:600; text-decoration:underline; cursor:pointer; width:auto; }
   .link-btn:hover { background:none; color:var(--primary-dark); }
   .modal-bg { position:fixed; inset:0; background:rgba(22,43,34,.55); display:flex; align-items:center; justify-content:center; padding:16px; z-index:999; }

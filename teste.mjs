@@ -263,5 +263,17 @@ const rDelOk = await fetch(`${BASE}/api/admin/apagar-respostas`, {
 const dDel = await rDelOk.json();
 checar('apaga avaliações, tentativas, sessões e códigos da turma', rDelOk.status === 200 && dDel.apagados.tentativas === 5 && dDel.apagados.codigos === 2);
 
+// Item 3 (Prompt C): JSON malformado e campos ausentes retornam 400 em JSON (nunca 500)
+const rBadJsonEntrar = await fetch(`${BASE}/api/entrar`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{invalido' });
+checar('JSON malformado em /api/entrar retorna 400', rBadJsonEntrar.status === 400);
+const rMissingEntrar = await fetch(`${BASE}/api/entrar`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+checar('campos ausentes em /api/entrar retornam 400', rMissingEntrar.status === 400);
+const rBadJsonAdmin = await fetch(`${BASE}/api/admin/codigos`, { method: 'POST', headers: ADMIN, body: '{invalido' });
+checar('JSON malformado em /api/admin/codigos retorna 400', rBadJsonAdmin.status === 400);
+const rBadJsonPub = await fetch(`${BASE}/api/publicar`, { method: 'POST', headers: ADMIN, body: '{invalido' });
+checar('JSON malformado em /api/publicar retorna 400', rBadJsonPub.status === 400);
+const rBadJsonFimSem = await fetch(`${BASE}/api/admin/configuracoes/fim-semestre`, { method: 'PATCH', headers: ADMIN, body: JSON.stringify({ fim_semestre: '2026-02-30' }) });
+checar('data inválida em PATCH fim-semestre retorna 400', rBadJsonFimSem.status === 400);
+
 console.log('falhas:', falhas);
 if (falhas > 0) process.exit(1);

@@ -82,6 +82,17 @@ try {
       ADMIN_TOKEN: 'teste',
     },
   });
+  if (process.env.PLATAO_SKIP_CSP !== '1') {
+    console.log('=== Executando scripts/teste-csp-playwright.mjs (Chromium real) ===');
+    execFileSync(process.execPath, ['scripts/teste-csp-playwright.mjs'], {
+      stdio: 'inherit',
+      env: {
+        ...process.env,
+        PLATAO_URL: 'http://127.0.0.1:8787',
+        ADMIN_TOKEN: 'teste',
+      },
+    });
+  }
   exitCode = 0;
 } catch (err) {
   console.error('Erro no E2E:', err.message);

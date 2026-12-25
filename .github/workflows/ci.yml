@@ -32,7 +32,9 @@ jobs:
             console.log('HTML inline scripts OK');
           });
           "
-      - name: Run clean-clone E2E tests (migrations 0001-0004)
+      - name: Install Playwright Chromium for CSP verification
+        run: npx playwright install chromium --with-deps
+      - name: Run clean-clone E2E + Playwright CSP tests (migrations 0001-0004)
         run: npm run test:e2e
       - name: Test Cohen kappa script (two-file blind mode + multiline fields)
         run: |
