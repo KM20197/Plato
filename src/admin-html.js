@@ -656,6 +656,7 @@ let revCodigoSelecionado = '';
 let revPararLote = false;
 
 function elegivelReprocessarIA(it) {
+  if (it.validado_em) return false; // Item 3: exclui tentativas revisadas pelo docente
   return it.situacao === 'pendente'
     || it.nota === null
     || it.nota === undefined
@@ -765,7 +766,7 @@ function renderDetalhesEstudante(codigoKey) {
     if (it.colou_texto) anomalias.push('colou texto');
     if (it.trocas_aba > 0) anomalias.push(it.trocas_aba + ' trocas de aba');
 
-    return \`<article class="rev-card" data-tid="\${esc(it.tentativa_id)}">
+    return \`<article class="rev-card" data-tid="\${esc(it.tentativa_id)}" data-validada="\${it.validado_em ? '1' : '0'}">
       <div class="row">
         <div>
           <strong>\${esc(it.modulo_id)} · Q\${it.ordem}</strong>
@@ -834,11 +835,17 @@ function renderDetalhesEstudante(codigoKey) {
 
     if (btnRep) {
       btnRep.onclick = async () => {
+        const jaVal = Boolean(card.dataset.validada === '1');
+        if (jaVal && !confirm('Esta tentativa já foi revisada pelo docente. Forçar reprocessamento com IA? A validação atual só será limpa se a IA responder com sucesso.')) {
+          return;
+        }
         btnRep.disabled = true;
         if (btnAprovar) btnAprovar.disabled = true;
         btnSalvar.disabled = true;
         try {
-          const r = await api('/api/admin/excecoes/' + encodeURIComponent(tid) + '/reprocessar', { method: 'POST', body: '{}' });
+          const r = await api('/api/admin/excecoes/' + encodeURIComponent(tid) + '/reprocessar', {
+            method: 'POST', body: JSON.stringify({ forcar: jaVal }),
+          });
           msgEl.textContent = r.status === 'ok' ? ('Reprocessada! Nova nota: ' + r.nota.toFixed(1)) : ('Retorno: ' + (r.erro || r.motivo || r.status));
           msgEl.className = r.status === 'ok' ? 'msg-ok' : 'msg-err';
           setTimeout(() => { carregarRevisao(); carregarResumo(); }, 600);

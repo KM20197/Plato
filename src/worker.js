@@ -203,9 +203,12 @@ export default {
       if (path === '/api/admin/excecoes/validar-todas' && method === 'POST') return await validarTodasContestacoes(env.DB);
       const mRep = /^\/api\/admin\/excecoes\/([a-zA-Z0-9_-]+)\/reprocessar$/.exec(path);
       if (mRep && method === 'POST') {
-        const res = await reprocessarTentativaComIA(env, mRep[1]);
+        let body = {};
+        try { body = await request.json(); } catch { /* corpo opcional */ }
+        const res = await reprocessarTentativaComIA(env, mRep[1], { forcar: Boolean(body?.forcar) });
         if (res.status === 'nao_encontrada') return resposta(404, { erro: 'Tentativa não encontrada.' });
         if (res.status === 'incompleta') return resposta(409, { erro: 'Tentativa ainda não concluiu a réplica.' });
+        if (res.status === 'ja_validada') return resposta(409, { erro: 'Tentativa já revisada pelo docente. Envie forcar: true para reprocessar.', requer_forcar: true });
         return resposta(200, res);
       }
       if (path === '/api/admin/exportar/notas' && method === 'GET') return await exportarNotasCsv(env.DB, url);

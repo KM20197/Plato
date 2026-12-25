@@ -513,12 +513,13 @@ export async function validarTentativaDocente(request, db, tentativaId) {
 
   await db.batch([
     db.prepare(
-      `INSERT INTO avaliacoes (tentativa_id, modelo, niveis_validados, nota, flag_revisao, publicado_em, validado_em)
-       VALUES (?, ?, ?, ?, 0, ?, ?)
+      `INSERT INTO avaliacoes (tentativa_id, modelo, niveis_validados, nota, flag_revisao, motivo_flag, publicado_em, validado_em)
+       VALUES (?, ?, ?, ?, 0, NULL, ?, ?)
        ON CONFLICT(tentativa_id) DO UPDATE SET
          niveis_validados = excluded.niveis_validados,
          nota = excluded.nota,
          flag_revisao = 0,
+         motivo_flag = NULL,
          publicado_em = COALESCE(avaliacoes.publicado_em, excluded.publicado_em),
          validado_em = excluded.validado_em`
     ).bind(reg.id, reg.modelo || 'docente', niveisValidadosJson, calculo.nota, publicadoEm, agora),
