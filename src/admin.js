@@ -250,6 +250,132 @@ export async function regenerarCodigosTurma(request, db, turma) {
   return resposta(200, { ok: true, turma, atualizados: cmds.length });
 }
 
+// Item 10: Calibração cega persistida por lote_id e módulo
+export async function gerarLoteCalibracao(request, db) {
+  let b = {};
+  try { b = await request.json(); } catch { /* opcional */ }
+  const moduloId = String(b?.modulo_id ?? '').trim();
+  const tamanho = Math.min(100, Math.max(1, Number(b?.tamanho || 30)));
+  if (!moduloId) return resposta(400, { erro: 'Informe modulo_id.' });
+
+  const { results: elegiveis } = await db.prepare(
+    `SELECT t.id AS tentativa_id
+     FROM tentativas t
+     JOIN questoes q ON q.id = t.questao_id
+     JOIN avaliacoes av ON av.tentativa_id = t.id
+     WHERE q.modulo_id = ?
+       AND t.situacao != 'confronto'
+       AND av.niveis_sugeridos IS NOT NULL
+       AND av.validado_em IS NULL
+     ORDER BY RANDOM()
+     LIMIT ?`
+  ).bind(moduloId, tamanho).all();
+
+  if (!elegiveis.length) {
+    return resposta(404, { erro: 'Nenhuma tentativa elegível (corrigida pela IA e não revisada pelo docente) para este módulo.' });
+  }
+
+  const loteArr = new Uint8Array(4);
+  crypto.getRandomValues(loteArr);
+  const loteId = `LOT-${moduloId.toUpperCase().slice(0, 6)}-${[...loteArr].map((x) => x.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+
+  const cmds = [
+    db.prepare('UPDATE calibracao_lotes SET ativo = 0 WHERE modulo_id = ?').bind(moduloId),
+    db.prepare('INSERT INTO calibracao_lotes (lote_id, modulo_id, ativo) VALUES (?, ?, 1)').bind(loteId, moduloId),
+  ];
+
+  elegiveis.forEach((row, idx) => {
+    const idArr = new Uint8Array(4);
+    crypto.getRandomValues(idArr);
+    const idAmostra = `AM-${[...idArr].map((x) => x.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+    cmds.push(
+      db.prepare('INSERT INTO calibracao_amostras (id_amostra, lote_id, tentativa_id, modulo_id, ordem) VALUES (?, ?, ?, ?, ?)')
+        .bind(idAmostra, loteId, row.tentativa_id, moduloId, idx + 1)
+    );
+  });
+
+  await db.batch(cmds);
+  return resposta(201, { ok: true, lote_id: loteId, modulo_id: moduloId, total: elegiveis.length });
+}
+
+export async function exportarCalibracaoLote(db, url, tipo) {
+  const moduloId = (url.searchParams.get('modulo_id') || '').trim();
+  const loteParam = (url.searchParams.get('lote_id') || '').trim();
+  const sep = url.searchParams.get('sep') === 'ponto_virgula' ? ';' : ',';
+
+  let lote = null;
+  if (loteParam) {
+    lote = await db.prepare('SELECT lote_id, modulo_id FROM calibracao_lotes WHERE lote_id = ?').bind(loteParam).first();
+  } else if (moduloId) {
+    lote = await db.prepare('SELECT lote_id, modulo_id FROM calibracao_lotes WHERE modulo_id = ? AND ativo = 1 ORDER BY criado_em DESC LIMIT 1').bind(moduloId).first();
+  } else {
+    return resposta(400, { erro: 'Informe modulo_id ou lote_id.' });
+  }
+  if (!lote) return resposta(404, { erro: 'Nenhum lote de calibração ativo encontrado. Gere um lote primeiro.' });
+
+  const { results } = await db.prepare(
+    `SELECT ca.id_amostra, ca.lote_id, q.modulo_id, q.enunciado, t.ordem_visual,
+            t.questao_id, t.escolha_inicial, t.justificativa, t.confronto, t.escolha_final, t.replica,
+            av.niveis_sugeridos
+     FROM calibracao_amostras ca
+     JOIN tentativas t ON t.id = ca.tentativa_id
+     JOIN questoes q ON q.id = t.questao_id
+     JOIN avaliacoes av ON av.tentativa_id = t.id
+     WHERE ca.lote_id = ?
+     ORDER BY ca.ordem ASC`
+  ).bind(lote.lote_id).all();
+
+  if (tipo === 'ia') {
+    const cab = ['lote_id', 'id_amostra', 'ia_conceitos', 'ia_dados', 'ia_comparacao', 'ia_confronto'];
+    const rows = results.map((r) => {
+      const ia = extrairMapaNiveis(r.niveis_sugeridos)?.criterios;
+      return [
+        r.lote_id, r.id_amostra,
+        ia?.conceitos.nivel ?? '', ia?.dados.nivel ?? '', ia?.comparacao.nivel ?? '', ia?.confronto.nivel ?? '',
+      ];
+    });
+    return new Response(gerarCsv(cab, rows, sep), {
+      headers: {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="calibracao_ia_chave-${lote.lote_id}.csv"`,
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  // calibracao_docente_cega.csv: NENHUM dado da IA
+  const letrasVis = ['A', 'B', 'C', 'D'];
+  const rows = [];
+  for (const r of results) {
+    const { results: alts } = await db.prepare('SELECT letra, texto, valor FROM alternativas WHERE questao_id = ?').bind(r.questao_id).all();
+    let ordem = null;
+    if (r.ordem_visual) { try { ordem = JSON.parse(r.ordem_visual); } catch {} }
+    if (!Array.isArray(ordem) || !ordem.length) ordem = alts.map((a) => a.letra).sort();
+    const mapa = new Map(alts.map((a) => [a.letra, a]));
+    const altsExib = ordem.map((lp, idx) => `${letrasVis[idx]}) ${mapa.get(lp)?.texto || ''}`).join(' | ');
+    const visDe = (lp) => { const idx = ordem.indexOf(lp); return idx >= 0 ? `${letrasVis[idx]} (${lp})` : lp; };
+    const gab = alts.find((a) => Number(a.valor) === 100);
+    rows.push([
+      r.lote_id, r.id_amostra, r.modulo_id, r.enunciado, altsExib,
+      gab ? visDe(gab.letra) : '', visDe(r.escolha_inicial), r.justificativa,
+      r.confronto || '', visDe(r.escolha_final), r.replica || '',
+      '', '', '', '',
+    ]);
+  }
+  const cab = [
+    'lote_id', 'id_amostra', 'modulo', 'enunciado', 'alternativas_exibidas',
+    'gabarito', 'escolha_inicial', 'justificativa', 'confronto', 'decisao_final', 'replica',
+    'doc_conceitos', 'doc_dados', 'doc_comparacao', 'doc_confronto',
+  ];
+  return new Response(gerarCsv(cab, rows, sep), {
+    headers: {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename="calibracao_docente_cega-${lote.lote_id}.csv"`,
+      'Cache-Control': 'no-store',
+    },
+  });
+}
+
 export async function obterResumoPainel(env, url) {
   const db = env.DB;
   const moduloFiltro = (url.searchParams.get('modulo_id') || '').trim();

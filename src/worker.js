@@ -8,8 +8,10 @@ import {
   cadastrarCodigos,
   definirPrazoModulo,
   editarAluno,
+  exportarCalibracaoLote,
   exportarNotasCsv,
   exportarNotasJson,
+  gerarLoteCalibracao,
   listarExcecoes,
   obterResumoPainel,
   regenerarCodigoAluno,
@@ -239,6 +241,9 @@ export default {
         if (res.status === 'ja_validada') return resposta(409, { erro: 'Tentativa já revisada pelo docente. Envie forcar: true para reprocessar.', requer_forcar: true });
         return resposta(200, res);
       }
+      if (path === '/api/admin/calibracao/gerar' && method === 'POST') return await gerarLoteCalibracao(request, env.DB);
+      if (path === '/api/admin/calibracao/docente' && method === 'GET') return await exportarCalibracaoLote(env.DB, url, 'docente');
+      if (path === '/api/admin/calibracao/ia' && method === 'GET') return await exportarCalibracaoLote(env.DB, url, 'ia');
       if (path === '/api/admin/exportar/notas' && method === 'GET') return await exportarNotasCsv(env.DB, url);
       if (path === '/api/admin/exportar/notas-json' && method === 'GET') return await exportarNotasJson(env.DB, url);
       if (path === '/api/admin/apagar-respostas' && method === 'POST') return await apagarRespostas(request, env.DB);
