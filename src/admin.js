@@ -954,14 +954,145 @@ export async function definirPrazoModulo(request, db, moduloId) {
   if (!fechaEm || Number.isNaN(Date.parse(fechaEm))) {
     return resposta(400, { erro: 'Informe fecha_em como uma data ISO válida.' });
   }
-  const m = await db.prepare('SELECT id, versao, abre_em FROM modulos WHERE id = ? AND ativo = 1').bind(moduloId).first();
+  const m = await db.prepare('SELECT id, versao, abre_em, fecha_em FROM modulos WHERE id = ? AND ativo = 1').bind(moduloId).first();
   if (!m) return resposta(404, { erro: 'Módulo ativo não encontrado.' });
+  // Prompt B Item 7: prorrogar/alterar fecha_em somente antes de ele vencer (depois o gabarito já foi liberado).
+  if (m.fecha_em && Date.now() >= Date.parse(m.fecha_em)) {
+    return resposta(409, { erro: 'Não é permitido alterar fecha_em após o vencimento, pois o gabarito já foi liberado.' });
+  }
   if (m.abre_em && Date.parse(fechaEm) <= Date.parse(m.abre_em)) {
     return resposta(400, { erro: 'fecha_em deve ser posterior a abre_em.' });
   }
-  await db.prepare('UPDATE modulos SET fecha_em = ? WHERE id = ? AND versao = ?')
-    .bind(new Date(fechaEm).toISOString(), m.id, m.versao).run();
-  return resposta(200, { ok: true, modulo_id: m.id, versao: m.versao, fecha_em: new Date(fechaEm).toISOString() });
+  const novoIso = new Date(fechaEm).toISOString();
+  await db.batch([
+    db.prepare('UPDATE modulos SET fecha_em = ? WHERE id = ? AND versao = ?').bind(novoIso, m.id, m.versao),
+    db.prepare(
+      'INSERT INTO log_admin (entidade, entidade_id, acao, antes_json, depois_json) VALUES (?, ?, ?, ?, ?)'
+    ).bind('modulo', m.id, 'definir_prazo', JSON.stringify({ fecha_em: m.fecha_em }), JSON.stringify({ fecha_em: novoIso })),
+  ]);
+  return resposta(200, { ok: true, modulo_id: m.id, versao: m.versao, fecha_em: novoIso });
+}
+
+export async function editarTextosModulo(request, db, moduloId, detectarAvisosFn) {
+  let b;
+  try { b = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
+  const m = await db.prepare('SELECT id, versao, titulo FROM modulos WHERE id = ? AND ativo = 1').bind(moduloId).first();
+  if (!m) return resposta(404, { erro: 'Módulo ativo não encontrado.' });
+
+  const { results: qs } = await db.prepare(
+    'SELECT id, ordem, enunciado, conceitos_chave, justificativa_esperada FROM questoes WHERE modulo_id = ? AND versao = ? ORDER BY ordem ASC'
+  ).bind(m.id, m.versao).all();
+  const { results: alts } = await db.prepare(
+    `SELECT a.questao_id, a.letra, a.texto, a.valor, a.confronto
+     FROM alternativas a
+     JOIN questoes q ON q.id = a.questao_id
+     WHERE q.modulo_id = ? AND q.versao = ?`
+  ).bind(m.id, m.versao).all();
+
+  const altsPorQ = new Map();
+  for (const a of alts) {
+    if (!altsPorQ.has(a.questao_id)) altsPorQ.set(a.questao_id, new Map());
+    altsPorQ.get(a.questao_id).set(a.letra, a);
+  }
+
+  const questoesEdit = Array.isArray(b?.questoes) ? b.questoes : [];
+  if (!questoesEdit.length && b?.titulo === undefined) {
+    return resposta(400, { erro: 'Informe titulo ou lista de questoes para atualizar.' });
+  }
+
+  const snapshotAntes = {
+    titulo: m.titulo,
+    questoes: qs.map((q) => ({
+      id: q.id,
+      ordem: q.ordem,
+      enunciado: q.enunciado,
+      conceitos_chave: q.conceitos_chave,
+      justificativa_esperada: q.justificativa_esperada,
+      alternativas: Object.fromEntries([...(altsPorQ.get(q.id)?.entries() || [])].map(([l, a]) => [l, { texto: a.texto, valor: a.valor, confronto: a.confronto }])),
+    })),
+  };
+
+  const cmds = [];
+  const novoTitulo = b?.titulo !== undefined ? String(b.titulo ?? '').trim() : m.titulo;
+  if (!novoTitulo || novoTitulo.length > 120) {
+    return resposta(400, { erro: 'Título do módulo inválido (1 a 120 caracteres).' });
+  }
+  if (novoTitulo !== m.titulo) {
+    cmds.push(db.prepare('UPDATE modulos SET titulo = ? WHERE id = ? AND versao = ?').bind(novoTitulo, m.id, m.versao));
+  }
+
+  const qParaValidar = [];
+  for (const qe of questoesEdit) {
+    const qOrig = qs.find((q) => q.id === qe?.id || Number(q.ordem) === Number(qe?.ordem));
+    if (!qOrig) return resposta(400, { erro: `Questão não encontrada: ${qe?.id ?? qe?.ordem}.` });
+    const enunciado = qe.enunciado !== undefined ? String(qe.enunciado ?? '').trim() : qOrig.enunciado;
+    const conceitos = qe.conceitos_chave !== undefined ? String(qe.conceitos_chave ?? '').trim() : qOrig.conceitos_chave;
+    const justEsp = qe.justificativa_esperada !== undefined ? String(qe.justificativa_esperada ?? '').trim() : qOrig.justificativa_esperada;
+    if (!enunciado || enunciado.length > 3000) return resposta(400, { erro: `${qOrig.id}: enunciado inválido.` });
+    if (conceitos.length > 500) return resposta(400, { erro: `${qOrig.id}: conceitos_chave longo demais.` });
+    if (!justEsp || justEsp.length > 2000) return resposta(400, { erro: `${qOrig.id}: justificativa_esperada inválida.` });
+
+    cmds.push(
+      db.prepare('UPDATE questoes SET enunciado = ?, conceitos_chave = ?, justificativa_esperada = ? WHERE id = ?')
+        .bind(enunciado, conceitos, justEsp, qOrig.id)
+    );
+
+    const mapAltsOrig = altsPorQ.get(qOrig.id) || new Map();
+    const altObjVal = {};
+    for (const [l, aOrig] of mapAltsOrig.entries()) {
+      altObjVal[l] = { texto: aOrig.texto, valor: aOrig.valor, confronto: aOrig.confronto };
+    }
+
+    if (qe.alternativas !== undefined) {
+      if (!qe.alternativas || typeof qe.alternativas !== 'object' || Array.isArray(qe.alternativas)) {
+        return resposta(400, { erro: `${qOrig.id}: alternativas inválidas.` });
+      }
+      const letrasEnv = Object.keys(qe.alternativas).sort();
+      const letrasOrig = [...mapAltsOrig.keys()].sort();
+      if (letrasEnv.length !== letrasOrig.length || letrasEnv.some((l, i) => l !== letrasOrig[i])) {
+        return resposta(400, { erro: `${qOrig.id}: não é permitido alterar a quantidade ou as letras das alternativas.` });
+      }
+      for (const l of letrasOrig) {
+        const aEnv = qe.alternativas[l];
+        const aOrig = mapAltsOrig.get(l);
+        if (aEnv?.valor !== undefined && Number(aEnv.valor) !== Number(aOrig.valor)) {
+          return resposta(400, { erro: `${qOrig.id}: não é permitido alterar o valor da alternativa ${l}.` });
+        }
+        const texto = aEnv?.texto !== undefined ? String(aEnv.texto ?? '').trim() : aOrig.texto;
+        const confronto = aEnv?.confronto !== undefined ? String(aEnv.confronto ?? '').trim() : aOrig.confronto;
+        if (!texto || texto.length > 600 || !confronto || confronto.length > 400) {
+          return resposta(400, { erro: `${qOrig.id}: texto ou confronto inválido na alternativa ${l}.` });
+        }
+        altObjVal[l] = { texto, valor: aOrig.valor, confronto };
+        cmds.push(
+          db.prepare('UPDATE alternativas SET texto = ?, confronto = ? WHERE questao_id = ? AND letra = ?')
+            .bind(texto, confronto, qOrig.id, l)
+        );
+      }
+    }
+    qParaValidar.push({ id: qOrig.id, enunciado, justificativa_esperada: justEsp, alternativas: altObjVal });
+  }
+
+  if (typeof detectarAvisosFn === 'function') {
+    const avisos = detectarAvisosFn({ questoes: qParaValidar });
+    if (avisos.length && !b?.confirmar_avisos) {
+      return resposta(409, {
+        erro: 'Encontradas referências a letras (A–D) nos textos editados. Confirme os avisos para salvar.',
+        avisos,
+        requer_confirmacao: true,
+      });
+    }
+  }
+
+  const snapshotDepois = { titulo: novoTitulo, questoes: qParaValidar };
+  cmds.push(
+    db.prepare(
+      'INSERT INTO log_admin (entidade, entidade_id, acao, antes_json, depois_json) VALUES (?, ?, ?, ?, ?)'
+    ).bind('modulo', m.id, 'editar_textos', JSON.stringify(snapshotAntes), JSON.stringify(snapshotDepois))
+  );
+  await db.batch(cmds);
+
+  return resposta(200, { ok: true, modulo_id: m.id, versao: m.versao, atualizadas: questoesEdit.length });
 }
 
 async function montarDadosNotasModulo(db, moduloId, turmaFiltro) {

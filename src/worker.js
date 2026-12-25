@@ -9,6 +9,7 @@ import {
   cadastrarCodigos,
   definirPrazoModulo,
   editarAluno,
+  editarTextosModulo,
   excluirAluno,
   exportarCalibracaoLote,
   exportarNotasCsv,
@@ -283,6 +284,8 @@ export default {
       if (mArq && method === 'POST') return await arquivarModulo(request, env.DB, mArq[1]);
       const mPrazo = /^\/api\/admin\/modulos\/([a-z0-9-]+)\/prazo$/.exec(path);
       if (mPrazo && method === 'POST') return await definirPrazoModulo(request, env.DB, mPrazo[1]);
+      const mTextos = /^\/api\/admin\/modulos\/([a-z0-9-]+)\/textos$/.exec(path);
+      if (mTextos && (method === 'POST' || method === 'PATCH')) return await editarTextosModulo(request, env.DB, mTextos[1], detectarAvisosLetras);
       const mVal = /^\/api\/admin\/avaliacoes\/([a-zA-Z0-9_-]+)\/validar$/.exec(path);
       if (mVal && method === 'POST') return await validarTentativaDocente(request, env.DB, mVal[1]);
 
