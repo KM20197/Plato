@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { csvCell, gerarCsv, obterLimitesTurma } from './src/admin.js';
+import { csvCell, gerarCsv, obterLimitesTurma, obterStatusLgpd } from './src/admin.js';
 
 let falhas = 0;
 function caso(nome, fn) {
@@ -23,6 +23,24 @@ caso('csvCell protege contra formula injection e escapa aspas/vírgula', () => {
 caso('gerarCsv inclui BOM UTF-8 e separador escolhido', () => {
   const csv = gerarCsv(['turma', 'nota'], [['Gestão', '82,5']], ';');
   assert.ok(csv.startsWith('\uFEFFturma;nota\r\nGestão;82,5'));
+});
+
+caso('obterStatusLgpd sinaliza variáveis ausentes e calcula retenção de 12 meses', () => {
+  const vazio = obterStatusLgpd({});
+  assert.equal(vazio.faltando.length, 4);
+  assert.equal(vazio.retencao_vencida, false);
+  assert.equal(vazio.gemini_ativo, false);
+
+  const vencido = obterStatusLgpd({
+    CONTROLADOR_LGPD: 'UFBA',
+    CONTATO_LGPD: 'dpo@ufba.br',
+    BASE_LEGAL_LGPD: 'Art. 7º, III',
+    FIM_SEMESTRE: '2020-12-31T23:59:59.000Z',
+    GEMINI_PLANO_PAGO: 'true',
+  });
+  assert.equal(vencido.faltando.length, 0);
+  assert.equal(vencido.retencao_vencida, true);
+  assert.equal(vencido.gemini_ativo, true);
 });
 
 console.log('falhas (teste-admin):', falhas);
