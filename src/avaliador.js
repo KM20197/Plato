@@ -556,10 +556,41 @@ export async function avaliarTentativaComIA(env, item, opcoes = {}) {
   };
 }
 
+const LOCK_TTL_MS = 5 * 60 * 1000; // 5 minutos
+
+async function adquirirLockIA(db, tentativaId, { forcar = false } = {}) {
+  const agoraIso = new Date().toISOString();
+  const expiraIso = new Date(Date.now() - LOCK_TTL_MS).toISOString();
+  await db.prepare(
+    `INSERT OR IGNORE INTO avaliacoes (tentativa_id, status_ia, ia_lock_em, tentativas_ia)
+     VALUES (?, 'pendente', NULL, 0)`
+  ).bind(tentativaId).run();
+
+  const guardaValidacao = forcar ? '' : 'AND validado_em IS NULL';
+  const upd = await db.prepare(
+    `UPDATE avaliacoes
+     SET status_ia = 'processando', ia_lock_em = ?
+     WHERE tentativa_id = ?
+       ${guardaValidacao}
+       AND (ia_lock_em IS NULL OR ia_lock_em <= ?)`
+  ).bind(agoraIso, tentativaId, expiraIso).run();
+
+  return upd?.meta?.changes === 1 ? agoraIso : null;
+}
+
+async function liberarLockIA(db, tentativaId, lockToken, novoStatus = 'pendente') {
+  if (!lockToken) return;
+  await db.prepare(
+    `UPDATE avaliacoes SET status_ia = ?, ia_lock_em = NULL
+     WHERE tentativa_id = ? AND ia_lock_em = ?`
+  ).bind(novoStatus, tentativaId, lockToken).run();
+}
+
 async function persistirResultadoIA(db, item, res, dia, neuronsPorCorrecao, maxTentativas, opcoes = {}) {
   const agora = new Date().toISOString();
   const novasTentativas = Number(item.tentativas_ia || 0) + 1;
   const forcar = Boolean(opcoes.forcar);
+  const lockToken = opcoes.lockToken || null;
 
   if (res.usouWorkersAI || (res.usageTotal && res.usageTotal.neurons > 0)) {
     const u = res.usageTotal || { neurons: res.neuronsEstimados || neuronsPorCorrecao, tokens_entrada: 0, tokens_saida: 0 };
@@ -570,16 +601,28 @@ async function persistirResultadoIA(db, item, res, dia, neuronsPorCorrecao, maxT
     const esgotou = novasTentativas >= maxTentativas;
     const resumoErro = String(res.erro ?? 'erro desconhecido').replace(/\s+/g, ' ').trim().slice(0, 320);
     const motivo = (forcar || esgotou) ? `falha_validacao_ia: ${resumoErro}` : `retry_ia_${novasTentativas}: ${resumoErro}`;
-    // Item 3: Em falha ou adiamento, preserva nota, situacao e validacao existentes; registra o erro.
+    const novoStatusIa = esgotou ? 'falha' : 'pendente';
+    const condLock = lockToken ? 'AND ia_lock_em = ?' : '';
+    const bindsErr = [
+      res.modelo,
+      esgotou ? 1 : 0,
+      motivo,
+      novasTentativas,
+      novoStatusIa,
+      item.tentativa_id,
+    ];
+    if (lockToken) bindsErr.push(lockToken);
+    // Só o dono do lock grava; em falha preserva nota, situação e validação existentes.
     await db.prepare(
-      `INSERT INTO avaliacoes (tentativa_id, modelo, nota, flag_revisao, motivo_flag, tentativas_ia)
-       VALUES (?, ?, NULL, ?, ?, ?)
-       ON CONFLICT(tentativa_id) DO UPDATE SET
-         modelo = excluded.modelo,
-         flag_revisao = CASE WHEN avaliacoes.validado_em IS NULL THEN 1 ELSE avaliacoes.flag_revisao END,
-         motivo_flag = excluded.motivo_flag,
-         tentativas_ia = excluded.tentativas_ia`
-    ).bind(item.tentativa_id, res.modelo, esgotou ? 1 : 0, motivo, novasTentativas).run();
+      `UPDATE avaliacoes
+       SET modelo = ?,
+           flag_revisao = CASE WHEN validado_em IS NULL AND ? = 1 THEN 1 ELSE flag_revisao END,
+           motivo_flag = ?,
+           tentativas_ia = ?,
+           status_ia = ?,
+           ia_lock_em = NULL
+       WHERE tentativa_id = ? ${condLock}`
+    ).bind(...bindsErr).run();
     if (!forcar && esgotou) {
       await db.prepare(
         `UPDATE tentativas SET situacao = 'sugerida'
@@ -591,60 +634,51 @@ async function persistirResultadoIA(db, item, res, dia, neuronsPorCorrecao, maxT
   }
 
   if (forcar) {
-    // Reprocessamento forçado bem-sucedido: limpa validado_em e niveis_validados, deixa como 'sugerida'
-    await db.batch([
-      db.prepare(
-        `INSERT INTO avaliacoes (tentativa_id, modelo, niveis_sugeridos, niveis_validados, nota, flag_revisao, motivo_flag, publicado_em, validado_em, tentativas_ia, feedback_formativo)
-         VALUES (?, ?, ?, NULL, ?, 1, 'reprocessado_forcado', NULL, NULL, ?, ?)
-         ON CONFLICT(tentativa_id) DO UPDATE SET
-           modelo = excluded.modelo,
-           niveis_sugeridos = excluded.niveis_sugeridos,
-           niveis_validados = NULL,
-           nota = excluded.nota,
-           flag_revisao = 1,
-           motivo_flag = 'reprocessado_forcado',
-           publicado_em = NULL,
-           validado_em = NULL,
-           tentativas_ia = excluded.tentativas_ia,
-           feedback_formativo = excluded.feedback_formativo`
-      ).bind(item.tentativa_id, res.modelo, res.niveis_sugeridos, res.nota, novasTentativas, res.feedback_formativo || null),
-      db.prepare("UPDATE tentativas SET situacao = 'sugerida' WHERE id = ?").bind(item.tentativa_id),
-    ]);
+    const condLock = lockToken ? 'AND ia_lock_em = ?' : '';
+    const bindsForcar = [res.modelo, res.niveis_sugeridos, res.nota, novasTentativas, res.feedback_formativo || null, item.tentativa_id];
+    if (lockToken) bindsForcar.push(lockToken);
+    const rUpd = await db.prepare(
+      `UPDATE avaliacoes
+       SET modelo = ?, niveis_sugeridos = ?, niveis_validados = NULL, nota = ?,
+           flag_revisao = 1, motivo_flag = 'reprocessado_forcado',
+           publicado_em = NULL, validado_em = NULL, tentativas_ia = ?,
+           feedback_formativo = ?, status_ia = 'concluido', ia_lock_em = NULL
+       WHERE tentativa_id = ? ${condLock}`
+    ).bind(...bindsForcar).run();
+    if (!lockToken || rUpd?.meta?.changes === 1) {
+      await db.prepare("UPDATE tentativas SET situacao = 'sugerida' WHERE id = ?").bind(item.tentativa_id).run();
+    }
     return { erro: false, excecao: true };
   }
 
-  // Gravação automática: NUNCA sobrescreve uma validação docente feita enquanto a IA processava.
-  const jaValidada = await db.prepare('SELECT validado_em FROM avaliacoes WHERE tentativa_id = ?').bind(item.tentativa_id).first();
-  if (jaValidada?.validado_em) {
+  // Só o dono do lock grava e NUNCA sobrescreve uma validação docente feita enquanto a IA processava.
+  const condLock = lockToken ? 'AND ia_lock_em = ?' : '';
+  const publicadoEm = res.situacao === 'publicada' ? agora : null;
+  const bindsOk = [
+    res.modelo, res.niveis_sugeridos, res.nota,
+    res.flag_revisao, res.motivo_flag, publicadoEm, novasTentativas,
+    res.feedback_formativo || null, item.tentativa_id,
+  ];
+  if (lockToken) bindsOk.push(lockToken);
+  const rOk = await db.prepare(
+    `UPDATE avaliacoes
+     SET modelo = ?, niveis_sugeridos = ?, nota = ?,
+         flag_revisao = ?, motivo_flag = ?, publicado_em = ?,
+         tentativas_ia = ?, feedback_formativo = ?,
+         status_ia = 'concluido', ia_lock_em = NULL
+     WHERE tentativa_id = ? AND validado_em IS NULL ${condLock}`
+  ).bind(...bindsOk).run();
+
+  if (lockToken && rOk?.meta?.changes !== 1) {
+    await liberarLockIA(db, item.tentativa_id, lockToken, 'validado');
     return { erro: false, excecao: false, ignorada_por_validacao: true };
   }
 
-  const publicadoEm = res.situacao === 'publicada' ? agora : null;
-  await db.batch([
-    db.prepare(
-      `INSERT INTO avaliacoes (tentativa_id, modelo, niveis_sugeridos, nota, flag_revisao, motivo_flag, publicado_em, tentativas_ia, feedback_formativo)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(tentativa_id) DO UPDATE SET
-         modelo = excluded.modelo,
-         niveis_sugeridos = excluded.niveis_sugeridos,
-         nota = excluded.nota,
-         flag_revisao = excluded.flag_revisao,
-         motivo_flag = excluded.motivo_flag,
-         publicado_em = excluded.publicado_em,
-         tentativas_ia = excluded.tentativas_ia,
-         feedback_formativo = excluded.feedback_formativo
-       WHERE avaliacoes.validado_em IS NULL`
-    ).bind(
-      item.tentativa_id, res.modelo, res.niveis_sugeridos, res.nota,
-      res.flag_revisao, res.motivo_flag, publicadoEm, novasTentativas,
-      res.feedback_formativo || null
-    ),
-    db.prepare(
-      `UPDATE tentativas SET situacao = ?
-       WHERE id = ? AND situacao != 'validada'
-         AND NOT EXISTS (SELECT 1 FROM avaliacoes a WHERE a.tentativa_id = tentativas.id AND a.validado_em IS NOT NULL)`
-    ).bind(res.situacao, item.tentativa_id),
-  ]);
+  await db.prepare(
+    `UPDATE tentativas SET situacao = ?
+     WHERE id = ? AND situacao != 'validada'
+       AND NOT EXISTS (SELECT 1 FROM avaliacoes a WHERE a.tentativa_id = tentativas.id AND a.validado_em IS NOT NULL)`
+  ).bind(res.situacao, item.tentativa_id).run();
   return { erro: false, excecao: res.situacao !== 'publicada' };
 }
 
@@ -712,14 +746,24 @@ export async function avaliarUmaTentativa(env, tentativaId) {
   ).bind(tentativaId, maxTentativas).first();
 
   if (!itemRaw) return { status: 'ignorada' };
-  const item = await enriquecerAlternativasVisuais(db, itemRaw);
-  const dia = hojeUtc();
-  const usoRow = await db.prepare('SELECT neurons_estimados FROM uso_diario_ia WHERE dia = ?').bind(dia).first();
-  const usoAtual = Number(usoRow?.neurons_estimados ?? 0);
-  const res = await avaliarTentativaComIA(env, item, { usoAtual });
-  if (res.status === 'adiado') return res;
-  await persistirResultadoIA(db, item, res, dia, neuronsPorCorrecao, maxTentativas);
-  return res;
+  const lockToken = await adquirirLockIA(db, tentativaId, { forcar: false });
+  if (!lockToken) return { status: 'em_processamento' };
+  try {
+    const item = await enriquecerAlternativasVisuais(db, itemRaw);
+    const dia = hojeUtc();
+    const usoRow = await db.prepare('SELECT neurons_estimados FROM uso_diario_ia WHERE dia = ?').bind(dia).first();
+    const usoAtual = Number(usoRow?.neurons_estimados ?? 0);
+    const res = await avaliarTentativaComIA(env, item, { usoAtual });
+    if (res.status === 'adiado') {
+      await liberarLockIA(db, tentativaId, lockToken, 'pendente');
+      return res;
+    }
+    await persistirResultadoIA(db, item, res, dia, neuronsPorCorrecao, maxTentativas, { lockToken });
+    return res;
+  } catch (err) {
+    await liberarLockIA(db, tentativaId, lockToken, 'pendente');
+    throw err;
+  }
 }
 
 export async function reprocessarTentativaComIA(env, tentativaId, opcoes = {}) {
@@ -751,15 +795,25 @@ export async function reprocessarTentativaComIA(env, tentativaId, opcoes = {}) {
   const temGemini = geminiPermitido(env);
   if (!temWorkersAI && !temGemini) return { status: 'adiado', motivo: 'ia_nao_configurada' };
 
-  // Não altera situacao nem nota antes da IA responder!
-  const item = await enriquecerAlternativasVisuais(db, itemRaw);
-  const dia = hojeUtc();
-  const usoRow = await db.prepare('SELECT neurons_estimados FROM uso_diario_ia WHERE dia = ?').bind(dia).first();
-  const usoAtual = Number(usoRow?.neurons_estimados ?? 0);
-  const res = await avaliarTentativaComIA(env, item, { usoAtual });
-  if (res.status === 'adiado') return res;
-  await persistirResultadoIA(db, item, res, dia, neuronsPorCorrecao, maxTentativas, { forcar });
-  return res;
+  const lockToken = await adquirirLockIA(db, tentativaId, { forcar });
+  if (!lockToken) return { status: 'em_processamento' };
+  try {
+    // Não altera situacao nem nota antes da IA responder!
+    const item = await enriquecerAlternativasVisuais(db, itemRaw);
+    const dia = hojeUtc();
+    const usoRow = await db.prepare('SELECT neurons_estimados FROM uso_diario_ia WHERE dia = ?').bind(dia).first();
+    const usoAtual = Number(usoRow?.neurons_estimados ?? 0);
+    const res = await avaliarTentativaComIA(env, item, { usoAtual });
+    if (res.status === 'adiado') {
+      await liberarLockIA(db, tentativaId, lockToken, itemRaw.validado_em ? 'validado' : 'pendente');
+      return res;
+    }
+    await persistirResultadoIA(db, item, res, dia, neuronsPorCorrecao, maxTentativas, { forcar, lockToken });
+    return res;
+  } catch (err) {
+    await liberarLockIA(db, tentativaId, lockToken, itemRaw.validado_em ? 'validado' : 'pendente');
+    throw err;
+  }
 }
 
 export async function processarFila(env, opcoes = {}) {
@@ -809,14 +863,24 @@ export async function processarFila(env, opcoes = {}) {
   let motivoParada = null;
 
   for (const item of lote) {
-    const res = await avaliarTentativaComIA(env, item, { usoAtual });
+    const lockToken = await adquirirLockIA(db, item.tentativa_id, { forcar: false });
+    if (!lockToken) continue;
+    let res;
+    try {
+      res = await avaliarTentativaComIA(env, item, { usoAtual });
+    } catch (err) {
+      await liberarLockIA(db, item.tentativa_id, lockToken, 'pendente');
+      erros++;
+      continue;
+    }
     if (res.status === 'adiado') {
+      await liberarLockIA(db, item.tentativa_id, lockToken, 'pendente');
       adiadas = lote.length - processadas;
       motivoParada = res.motivo;
       break;
     }
 
-    const outcome = await persistirResultadoIA(db, item, res, dia, neuronsPorCorrecao, maxTentativas);
+    const outcome = await persistirResultadoIA(db, item, res, dia, neuronsPorCorrecao, maxTentativas, { lockToken });
     if (res.usouWorkersAI) usoAtual += (res.neuronsEstimados || neuronsPorCorrecao);
     processadas++;
     if (outcome.erro) {
