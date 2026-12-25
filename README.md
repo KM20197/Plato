@@ -96,4 +96,4 @@ node scripts/calcular-kappa.mjs calibracao_docente_cega.csv calibracao_ia_chave.
 O script valida o pareamento por `lote_id` e `id_amostra`, aborta se houver coluna `ia_` no arquivo docente e calcula o **kappa ponderado quadrático de Cohen** por critério e global (**Aprovado** se `κ >= 0.70`).
 
 ## Avisos de terceiros, licença e citação
-Consulte [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) para detalhes de licenças de dependências e compatibilidade com MIT. Distribuído sob a [Licença MIT](LICENSE). Consulte [`CITATION.cff`](CITATION.cff) para citação acadêmica — DOI conceitual: [`10.5281/zenodo.25611510`](https://doi.org/10.5281/zenodo.25611510) (versão `1.0.0`: `10.5281/zenodo.25611511`).
+Consulte [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) para detalhes de licenças de dependências e compatibilidade com MIT. Distribuído sob a [Licença MIT](LICENSE). Consulte [`CITATION.cff`](CITATION.cff) para citação acadêmica — DOI conceitual: [`10.5281/zenodo.25611510`](https://doi.org/10.5281/zenodo.25611510) (versão `1.1.0`: [`10.5281/zenodo.25632799`](https://doi.org/10.5281/zenodo.25632799); versão `1.0.0`: `10.5281/zenodo.25611511`).

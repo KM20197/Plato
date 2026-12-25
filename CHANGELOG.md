@@ -4,6 +4,8 @@ Todas as mudanças relevantes deste projeto são documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o versionamento segue [Semantic Versioning](https://semver.org/).
 
 ## [1.1.0] — 2026-12-25
+DOI Zenodo da versão `1.1.0`: [`10.5281/zenodo.25632799`](https://doi.org/10.5281/zenodo.25632799) (DOI conceitual: [`10.5281/zenodo.25611510`](https://doi.org/10.5281/zenodo.25611510)).
+
 ### Adicionado
 - Migrações versionadas em `migrations/` (`0001_baseline.sql` a `0004_prompt_c.sql`) via `wrangler d1 migrations`.
 - Separação de `hash` (imutável) e `hash_acesso` (regenerável) em `codigos`, com códigos gerados exclusivamente no navegador e `id_publico` (`EST-...`) em telas e CSVs.
