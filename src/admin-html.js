@@ -217,16 +217,16 @@ export const ADMIN_HTML = `<!doctype html>
       </div>
 
       <div class="card">
-        <h3 style="margin-top:0">Cadastrar turma com Nome, E-mail e Código (1 por linha)</h3>
-        <p class="muted">Cole ou envie uma linha por estudante no formato <code>Nome, E-mail, Código</code> (ou apenas <code>Nome, E-mail</code> para gerar códigos automaticamente). Os dados ficam protegidos pelo Cloudflare Access e eliminam a necessidade de guardar <code>mapa-privado.csv</code>.</p>
+        <h3 style="margin-top:0">Cadastrar turma com geração automática de códigos (1 aluno por linha)</h3>
+        <p class="muted">Cole uma linha por estudante no formato <code>Nome, E-mail</code>. Todos os códigos (8 caracteres aleatórios) são gerados <strong>no seu navegador</strong>; apenas os hashes SHA-256 são enviados ao servidor, e o CSV de distribuição é montado em memória para download imediato.</p>
         <form id="fImpCod">
           <div class="row-left" style="margin-bottom:8px">
             <label>Turma<br><input id="impTurma" type="text" placeholder="Ex.: ADM-2026-2A" maxlength="60" required></label>
-            <label>Prefixo (se gerar)<br><input id="impPrefixo" type="text" value="PLT" maxlength="8" style="width:110px"></label>
+            <label>Prefixo<br><input id="impPrefixo" type="text" value="PLT" maxlength="8" style="width:110px"></label>
           </div>
-          <textarea id="impLista" placeholder="Ana Silva, ana@ufba.br, PLT-ABCD-1234&#10;Bruno Lima, bruno@ufba.br&#10;ALUNO-003" required></textarea>
+          <textarea id="impLista" placeholder="Ana Silva, ana@ufba.br&#10;Bruno Lima, bruno@ufba.br" required></textarea>
           <div style="margin-top:8px" class="row-left">
-            <button type="submit">Salvar turma no servidor</button>
+            <button type="submit">Gerar códigos, salvar turma e baixar CSV</button>
             <label class="muted" style="display:flex;gap:6px;align-items:center">
               <input id="impForcar" type="checkbox"> Autorizar exceção (acima de 55/turma ou 110/semestre)
             </label>
@@ -579,13 +579,49 @@ function renderResumo(d) {
     ? d.modulos.map((m) => \`<tr>
         <td class="mono">\${esc(m.id)} (v\${m.versao})</td>
         <td>\${esc(m.titulo)}</td>
-        <td>\${m.fecha_em ? new Date(m.fecha_em).toLocaleString('pt-BR') : 'Sem limite'}</td>
+        <td>\${m.fecha_em ? new Date(m.fecha_em).toLocaleString('pt-BR') : '<span class="badge warn">Sem prazo</span>'}
+          <button type="button" class="sec" data-prazo-mod="\${esc(m.id)}" data-prazo-atual="\${esc(m.fecha_em || '')}" style="padding:3px 7px;font-size:.76rem;margin-left:4px">Definir prazo</button>
+        </td>
         <td>\${m.sessoes_iniciadas}</td>
         <td>\${m.sessoes_concluidas}</td>
         <td>\${m.media_nota !== null && m.media_nota !== undefined ? Number(m.media_nota).toFixed(1) : '—'}</td>
-        <td><button type="button" class="sec" data-qr-mod="\${esc(m.id)}" data-qr-tit="\${esc(m.titulo)}" style="padding:5px 9px;font-size:.82rem">QR Code</button></td>
+        <td><button type="button" class="sec" data-qr-mod="\${esc(m.id)}" data-qr-tit="\${esc(m.titulo)}" style="padding:5px 9px;font-size:.82rem">QR Code</button>
+          <button type="button" class="sec" data-arq-mod="\${esc(m.id)}" data-arq-atual="\${m.arquivado ? '1' : '0'}" style="padding:5px 9px;font-size:.82rem;margin-left:4px">\${m.arquivado ? 'Desarquivar' : 'Arquivar'}</button></td>
       </tr>\`).join('')
     : '<tr><td colspan="7" class="muted">Nenhum módulo publicado.</td></tr>';
+
+  tbM.querySelectorAll('[data-arq-mod]').forEach((b) => {
+    b.onclick = async () => {
+      const modId = b.dataset.arqMod;
+      const prox = b.dataset.arqAtual !== '1';
+      if (!confirm((prox ? 'Arquivar' : 'Desarquivar') + ' o módulo ' + modId + '? (Nenhum dado será apagado.)')) return;
+      try {
+        await api('/api/admin/modulos/' + encodeURIComponent(modId) + '/arquivar', {
+          method: 'POST', body: JSON.stringify({ arquivado: prox }),
+        });
+        await carregarResumo();
+      } catch (err) { alert(err.message); }
+    };
+  });
+
+  tbM.querySelectorAll('[data-prazo-mod]').forEach((b) => {
+    b.onclick = async () => {
+      const modId = b.dataset.prazoMod;
+      const atual = b.dataset.prazoAtual ? b.dataset.prazoAtual.slice(0, 16) : '';
+      const val = prompt('Informe o prazo final (fecha_em) em formato ISO ou AAAA-MM-DDTHH:MM (ex.: 2026-12-31T23:59):', atual);
+      if (!val) return;
+      const dt = new Date(val.trim());
+      if (isNaN(dt.getTime())) { alert('Data inválida.'); return; }
+      try {
+        await api('/api/admin/modulos/' + encodeURIComponent(modId) + '/prazo', {
+          method: 'POST', body: JSON.stringify({ fecha_em: dt.toISOString() }),
+        });
+        await carregarResumo();
+      } catch (err) {
+        alert(err.message);
+      }
+    };
+  });
 
   tbM.querySelectorAll('[data-qr-mod]').forEach((b) => {
     b.onclick = () => abrirQrModal(b.dataset.qrMod, b.dataset.qrTit);
@@ -635,6 +671,7 @@ let revCodigoSelecionado = '';
 let revPararLote = false;
 
 function elegivelReprocessarIA(it) {
+  if (it.validado_em) return false; // Item 3: exclui tentativas revisadas pelo docente
   return it.situacao === 'pendente'
     || it.nota === null
     || it.nota === undefined
@@ -744,7 +781,7 @@ function renderDetalhesEstudante(codigoKey) {
     if (it.colou_texto) anomalias.push('colou texto');
     if (it.trocas_aba > 0) anomalias.push(it.trocas_aba + ' trocas de aba');
 
-    return \`<article class="rev-card" data-tid="\${esc(it.tentativa_id)}">
+    return \`<article class="rev-card" data-tid="\${esc(it.tentativa_id)}" data-validada="\${it.validado_em ? '1' : '0'}">
       <div class="row">
         <div>
           <strong>\${esc(it.modulo_id)} · Q\${it.ordem}</strong>
@@ -760,12 +797,12 @@ function renderDetalhesEstudante(codigoKey) {
       <p class="muted" style="margin:0 0 8px"><strong>Gabarito esperado:</strong> \${esc(it.justificativa_esperada)}\${it.conceitos_chave ? ' <em>(Conceitos: ' + esc(it.conceitos_chave) + ')</em>' : ''}</p>
       <div class="rev-grid">
         <div class="callout" style="margin:0">
-          <strong>Escolha inicial: \${esc(it.escolha_inicial)} (valor \${it.valor_inicial})</strong><br>
+          <strong>Escolha inicial: \${esc(it.escolha_inicial_rotulo || it.escolha_inicial)} (valor \${it.valor_inicial})</strong><br>
           <span>\${esc(it.justificativa)}</span>
         </div>
         <div class="callout" style="margin:0;border-left-color:var(--navy)">
           <strong>Confronto (\${esc(it.origem_confronto || '—')}):</strong> \${esc(it.confronto)}<br>
-          <strong>Escolha final: \${esc(it.escolha_final)} (valor \${it.valor_final})</strong><br>
+          <strong>Escolha final: \${esc(it.escolha_final_rotulo || it.escolha_final)} (valor \${it.valor_final})</strong><br>
           <span>\${esc(it.replica)}</span>
         </div>
       </div>
@@ -813,11 +850,17 @@ function renderDetalhesEstudante(codigoKey) {
 
     if (btnRep) {
       btnRep.onclick = async () => {
+        const jaVal = Boolean(card.dataset.validada === '1');
+        if (jaVal && !confirm('Esta tentativa já foi revisada pelo docente. Forçar reprocessamento com IA? A validação atual só será limpa se a IA responder com sucesso.')) {
+          return;
+        }
         btnRep.disabled = true;
         if (btnAprovar) btnAprovar.disabled = true;
         btnSalvar.disabled = true;
         try {
-          const r = await api('/api/admin/excecoes/' + encodeURIComponent(tid) + '/reprocessar', { method: 'POST', body: '{}' });
+          const r = await api('/api/admin/excecoes/' + encodeURIComponent(tid) + '/reprocessar', {
+            method: 'POST', body: JSON.stringify({ forcar: jaVal }),
+          });
           msgEl.textContent = r.status === 'ok' ? ('Reprocessada! Nova nota: ' + r.nota.toFixed(1)) : ('Retorno: ' + (r.erro || r.motivo || r.status));
           msgEl.className = r.status === 'ok' ? 'msg-ok' : 'msg-err';
           setTimeout(() => { carregarRevisao(); carregarResumo(); }, 600);
@@ -1032,23 +1075,33 @@ $('#fImpCod').onsubmit = async (e) => {
   const raw = $('#impLista').value.split(/\\r?\\n/).map((s) => s.trim()).filter(Boolean);
   if (!turma || !raw.length) return;
   try {
-    const alunos = raw.map((linha) => {
+    const usados = new Set();
+    const alunos = [];
+    for (const linha of raw) {
       const sep = linha.includes(';') ? ';' : ',';
       const cols = linha.split(sep).map((c) => c.trim());
-      if (cols.length >= 3) {
-        return { nome_aluno: cols[0], email_aluno: cols[1], codigo: cols[2].toUpperCase() };
-      }
-      if (cols.length === 2 && cols[1].includes('@')) {
-        return { nome_aluno: cols[0], email_aluno: cols[1], codigo: prefixo + '-' + blocoAleatorio(4) + '-' + blocoAleatorio(4) };
-      }
-      return { codigo: cols[0].toUpperCase(), nome_aluno: '', email_aluno: '' };
+      let cod = '';
+      do {
+        cod = prefixo + '-' + blocoAleatorio(4) + '-' + blocoAleatorio(4);
+      } while (usados.has(cod));
+      usados.add(cod);
+      const hash = await sha256HexBrowser(cod.toUpperCase());
+      alunos.push({ nome_aluno: cols[0] || '', email_aluno: cols[1] || '', cod, hash });
+    }
+    const r = await api('/api/admin/codigos', {
+      method: 'POST',
+      body: JSON.stringify({
+        turma,
+        alunos: alunos.map((a) => ({ nome_aluno: a.nome_aluno, email_aluno: a.email_aluno, hash: a.hash })),
+        forcar,
+      }),
     });
-    const r = await api('/api/admin/codigos', { method: 'POST', body: JSON.stringify({ turma, alunos, forcar }) });
+    const mapaId = new Map((r.criados || []).map((c) => [c.hash, c.id_publico]));
     const slug = turma.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const linhasCsv = ['Nome,E-mail,Código,Turma']
-      .concat(alunos.map((a) => [csvCellLocal(a.nome_aluno), csvCellLocal(a.email_aluno), csvCellLocal(a.codigo), csvCellLocal(turma)].join(',')));
+    const linhasCsv = ['ID Público,Nome,E-mail,Código de Acesso,Turma']
+      .concat(alunos.map((a) => [csvCellLocal(mapaId.get(a.hash) || ''), csvCellLocal(a.nome_aluno), csvCellLocal(a.email_aluno), csvCellLocal(a.cod), csvCellLocal(turma)].join(',')));
     baixarArquivo('codigos-' + slug + '.csv', '\\uFEFF' + linhasCsv.join('\\r\\n'));
-    setMsg($('#impMsg'), 'ok', r.novos + ' novos alunos cadastrados (' + r.ja_existiam + ' atualizados). Total turma: ' + r.total_turma + '/' + r.limite_turma + '. Lista de códigos baixada!');
+    setMsg($('#impMsg'), 'ok', r.novos + ' novos alunos cadastrados. Total turma: ' + r.total_turma + '/' + r.limite_turma + '. CSV de distribuição baixado (guarde em local seguro)!');
     $('#impLista').value = '';
     await carregarResumo();
   } catch (err) {

@@ -64,6 +64,22 @@ const r56 = await fetch(`${BASE}/api/admin/codigos`, {
 });
 checar('bloqueia mais de 55 códigos na mesma turma', r56.status === 400);
 
+const rSemPrazo = await fetch(`${BASE}/api/publicar`, {
+  method: 'POST', headers: ADMIN,
+  body: JSON.stringify({ modulo: { id: 'sem-prazo', titulo: 'Sem Prazo' }, questoes }),
+});
+checar('bloqueia publicação sem fecha_em', rSemPrazo.status === 400);
+
+const rAvisoLetra = await fetch(`${BASE}/api/publicar`, {
+  method: 'POST', headers: ADMIN,
+  body: JSON.stringify({
+    modulo: { id: 'aviso-letra', titulo: 'Com Aviso', fecha_em: new Date(Date.now() + 86400000).toISOString() },
+    questoes: questoes.map((q, idx) => idx === 0 ? { ...q, enunciado: q.enunciado + ' Compare a alternativa A e B.' } : q),
+  }),
+});
+const dAviso = await rAvisoLetra.json();
+checar('pede confirmação quando há referência a letras (A–D)', rAvisoLetra.status === 409 && dAviso.requer_confirmacao === true && dAviso.avisos.length > 0);
+
 const rCod = await fetch(`${BASE}/api/admin/codigos`, {
   method: 'POST', headers: ADMIN,
   body: JSON.stringify({
@@ -75,6 +91,16 @@ const rCod = await fetch(`${BASE}/api/admin/codigos`, {
   }),
 });
 checar('cadastrar códigos válidos com nome e e-mail', rCod.status === 201);
+
+const rConflito = await fetch(`${BASE}/api/admin/codigos`, {
+  method: 'POST', headers: ADMIN,
+  body: JSON.stringify({
+    turma: 'OutraTurma',
+    alunos: [{ codigo: 'ALUNO-001', nome_aluno: 'Dup', email_aluno: 'dup@ufba.br' }],
+  }),
+});
+const dConf = await rConflito.json();
+checar('bloqueia código duplicado entre turmas com 409', rConflito.status === 409 && Array.isArray(dConf.conflitos) && dConf.conflitos.length === 1);
 
 const rLogin = await fetch(`${BASE}/api/entrar`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -135,9 +161,12 @@ const niveisJson = JSON.stringify({
 const sqlTmp = path.resolve('.tmp-teste.sql');
 writeFileSync(sqlTmp, `UPDATE tentativas SET situacao='publicada' WHERE id!='${primeiraTentativaId}'; UPDATE tentativas SET situacao='sugerida' WHERE id='${primeiraTentativaId}'; INSERT OR REPLACE INTO avaliacoes(tentativa_id,modelo,niveis_sugeridos,nota,flag_revisao,motivo_flag,publicado_em,tentativas_ia,feedback_formativo) SELECT id,'@cf/google/gemma-4-26b-a4b-it','${niveisJson}',63.3,CASE WHEN id='${primeiraTentativaId}' THEN 1 ELSE 0 END,CASE WHEN id='${primeiraTentativaId}' THEN 'trecho_nao_encontrado' ELSE NULL END,'${agora}',1,'Bom uso de VPL; aprofunde o risco de caixa.' FROM tentativas;`, 'utf8');
 const wranglerBin = process.platform === 'win32' ? '.\\node_modules\\.bin\\wrangler.cmd' : 'npx';
+const extraArgs = [];
+if (process.env.PLATAO_E2E_CONFIG) extraArgs.push('--config', process.env.PLATAO_E2E_CONFIG);
+if (process.env.PLATAO_E2E_PERSIST) extraArgs.push('--persist-to', process.env.PLATAO_E2E_PERSIST);
 const wranglerArgs = process.platform === 'win32'
-  ? ['d1', 'execute', 'tutor', '--local', '--file', sqlTmp]
-  : ['wrangler', 'd1', 'execute', 'tutor', '--local', '--file', sqlTmp];
+  ? ['d1', 'execute', 'tutor', '--local', ...extraArgs, '--file', sqlTmp]
+  : ['wrangler', 'd1', 'execute', 'tutor', '--local', ...extraArgs, '--file', sqlTmp];
 try {
   execFileSync(wranglerBin, wranglerArgs, { stdio: 'ignore', shell: process.platform === 'win32' });
 } finally {
@@ -162,11 +191,25 @@ const dVal = await rVal.json();
 checar('validação docente recalcula nota 40/60 e limpa exceção', rVal.status === 200 && typeof dVal.nota === 'number');
 
 const rResAntes = await (await fetch(`${BASE}/api/modulos/financeira-1/resultado`, { headers: ALUNO })).json();
-checar('libera nota e feedback formativo imediatamente sem vazar gabarito antes de fecha_em', rResAntes.liberado === true && rResAntes.gabarito_liberado === false && rResAntes.itens[0].feedback_formativo.includes('VPL') && rResAntes.itens[0].gabarito === undefined);
+checar('bloqueia nota, rubrica, feedback e gabarito antes de fecha_em',
+  rResAntes.liberado === false
+  && rResAntes.nota_modulo === undefined
+  && rResAntes.itens === undefined
+  && rResAntes.feedback_formativo === undefined
+  && rResAntes.gabarito === undefined
+  && Boolean(rResAntes.protocolo)
+  && rResAntes.respondidas === 5
+);
+
+const rContAntes = await fetch(`${BASE}/api/avaliacoes/${primeiraTentativaId}/contestar`, {
+  method: 'POST', headers: ALUNO,
+  body: JSON.stringify({ contestacao: 'Contesto antes do prazo final encerrar.' }),
+});
+checar('bloqueia contestação antes de fecha_em', rContAntes.status === 403);
 
 const rCsvCls = await fetch(`${BASE}/api/admin/exportar/notas?formato=classroom&modulo_id=financeira-1&escala=10`, { headers: ADMIN });
 const csvClsText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(new Uint8Array(await rCsvCls.arrayBuffer()));
-checar('CSV unificado Google Classroom inclui Nome, E-mail e Código', rCsvCls.status === 200 && csvClsText.includes('Nome,E-mail,Código') && csvClsText.includes('Ana Silva,ana@ufba.br,ALUNO-001'));
+checar('CSV Google Classroom usa id_publico (EST-) e nunca código em texto aberto', rCsvCls.status === 200 && csvClsText.includes('Nome,E-mail,Código') && csvClsText.includes('Ana Silva,ana@ufba.br,EST-') && !csvClsText.includes('ALUNO-001'));
 
 const rBatchVal = await (await fetch(`${BASE}/api/admin/excecoes/validar-todas`, { method: 'POST', headers: ADMIN, body: '{}' })).json();
 checar('endpoint validar-todas responde resumo estruturado', typeof rBatchVal.atualizadas === 'number' && typeof rBatchVal.pendentes_sem_nota === 'number');
@@ -174,8 +217,24 @@ checar('endpoint validar-todas responde resumo estruturado', typeof rBatchVal.at
 const rExcAposBatch = await (await fetch(`${BASE}/api/admin/excecoes?filtro=pendentes`, { headers: ADMIN })).json();
 checar('validar-todas zera pendentes com nota válida no GET /api/admin/excecoes', rExcAposBatch.total === 0);
 
-const rReproc = await fetch(`${BASE}/api/admin/excecoes/${primeiraTentativaId}/reprocessar`, { method: 'POST', headers: ADMIN, body: '{}' });
-checar('endpoint reprocessar responde sem erro 500', rReproc.status === 200);
+const rReprocBloq = await fetch(`${BASE}/api/admin/excecoes/${primeiraTentativaId}/reprocessar`, { method: 'POST', headers: ADMIN, body: '{}' });
+checar('reprocessar bloqueia tentativa já revisada pelo docente sem forcar: true (409)', rReprocBloq.status === 409);
+
+const rGerarLote = await (await fetch(`${BASE}/api/admin/calibracao/gerar`, {
+  method: 'POST', headers: ADMIN,
+  body: JSON.stringify({ modulo_id: 'financeira-1', tamanho: 30 }),
+})).json();
+checar('gera lote de calibração apenas com tentativas não revisadas pelo docente', Boolean(rGerarLote.lote_id) && rGerarLote.total === 4);
+
+const rCalDoc = await fetch(`${BASE}/api/admin/calibracao/docente?lote_id=${encodeURIComponent(rGerarLote.lote_id)}`, { headers: ADMIN });
+const calDocTxt = new TextDecoder('utf-8', { ignoreBOM: true }).decode(new Uint8Array(await rCalDoc.arrayBuffer()));
+const rCalIa = await fetch(`${BASE}/api/admin/calibracao/ia?lote_id=${encodeURIComponent(rGerarLote.lote_id)}`, { headers: ADMIN });
+const calIaTxt = new TextDecoder('utf-8', { ignoreBOM: true }).decode(new Uint8Array(await rCalIa.arrayBuffer()));
+checar('CSVs de calibração cega compartilham lote_id e docente não contém colunas ia_',
+  rCalDoc.status === 200 && rCalIa.status === 200
+  && calDocTxt.includes(rGerarLote.lote_id) && calIaTxt.includes(rGerarLote.lote_id)
+  && !calDocTxt.includes('ia_conceitos') && calIaTxt.includes('ia_conceitos')
+);
 
 const rCsvMod = await fetch(`${BASE}/api/admin/exportar/notas?formato=modulo&modulo_id=financeira-1`, { headers: ADMIN });
 const csvBytes = new Uint8Array(await rCsvMod.arrayBuffer());

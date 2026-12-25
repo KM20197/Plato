@@ -139,6 +139,7 @@ function publicarModulo() {
   var abre, fecha;
   try { abre = data_(m.abre_em, false); fecha = data_(m.fecha_em, true); }
   catch (e) { return ui.alert(e.message); }
+  if (!fecha) return ui.alert('A coluna fecha_em é obrigatória para publicar o módulo.');
   var duracao = numero_(m.duracao_min);
   var payloadObj = {
     modulo: {
@@ -155,7 +156,29 @@ function publicarModulo() {
     headers: { Authorization: 'Bearer ' + token },
     payload: JSON.stringify(payloadObj)
   });
+  var code = res.getResponseCode();
   var corpo = res.getContentText();
-  if (res.getResponseCode() === 201) ui.alert('Publicado: versão ' + JSON.parse(corpo).versao + '.');
-  else ui.alert('Não publicado (' + res.getResponseCode() + '): ' + corpo);
+  if (code === 409) {
+    try {
+      var info = JSON.parse(corpo);
+      if (info && info.requer_confirmacao && info.avisos && info.avisos.length) {
+        var resp = ui.alert(
+          'Avisos de referência a letras (A–D)',
+          'As alternativas são embaralhadas por estudante. Os trechos abaixo citam letras fixas:\n\n• ' + info.avisos.join('\n• ') + '\n\nDeseja publicar mesmo assim?',
+          ui.ButtonSet.YES_NO
+        );
+        if (resp !== ui.Button.YES) return;
+        payloadObj.confirmar_avisos = true;
+        res = UrlFetchApp.fetch(url.replace(/\/$/, '') + '/api/publicar', {
+          method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+          headers: { Authorization: 'Bearer ' + token },
+          payload: JSON.stringify(payloadObj)
+        });
+        code = res.getResponseCode();
+        corpo = res.getContentText();
+      }
+    } catch (e) { /* segue para alerta padrão */ }
+  }
+  if (code === 201) ui.alert('Publicado: versão ' + JSON.parse(corpo).versao + '.');
+  else ui.alert('Não publicado (' + code + '): ' + corpo);
 }

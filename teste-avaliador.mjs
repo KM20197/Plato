@@ -4,6 +4,7 @@ import {
   calcularPontuacao,
   detectarInjectionHeuristica,
   extrairJsonObjeto,
+  montarPrompts,
   validarAvaliacaoJson,
   verificarTrechoNoTexto,
 } from './src/avaliador.js';
@@ -232,6 +233,31 @@ await caso('prompt e filtro anti-vazamento bloqueiam revelação de gabarito', (
   assert.equal(detectaVazamentoGabarito('Você acertou! A alternativa correta é B.'), true);
   assert.equal(detectaVazamentoGabarito('Escolha a opção C para maximizar o VPL.'), true);
   assert.equal(detectaVazamentoGabarito('Como sua decisão lida com o prazo de recomposição de caixa em 2 anos?'), false);
+});
+
+// 16. Item 2: prompt completo inclui letras visuais + não extrai nota de reasoning_content
+await caso('prompt inclui letras visuais e não extrai nota de reasoning_content', async () => {
+  const { sistema, usuario } = montarPrompts({
+    ...itemBase,
+    alternativas_visuais: [
+      { letra_visual: 'A', texto: 'Aprovar Y', valor: 100 },
+      { letra_visual: 'B', texto: 'Aprovar X', valor: 50 },
+    ],
+    escolha_inicial_visual: 'B',
+    escolha_final_visual: 'A',
+    gabarito_visual: 'A',
+  });
+  assert.ok(sistema.includes('ESTRITAMENTE PROIBIDO'));
+  assert.ok(usuario.includes('A) Aprovar Y'));
+  assert.ok(usuario.includes('gabarito visual'));
+  assert.equal(usuario.includes('HASH_SECRETO_NAO_ENVIAR'), false);
+
+  const envReasoning = {
+    MODELO_IA: 'modelo-teste',
+    AI: { run: async () => ({ choices: [{ message: { content: '', reasoning_content: jsonValido() } }] }) },
+  };
+  const r = await avaliarTentativaComIA(envReasoning, itemBase, { usoAtual: 0 });
+  assert.equal(r.status, 'erro_json');
 });
 
 console.log('falhas (teste-avaliador):', falhas);

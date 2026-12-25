@@ -117,13 +117,29 @@ export async function cadastrarCodigos(request, env) {
 
   const { n: totalTurmaAtual } = await db.prepare('SELECT COUNT(*) AS n FROM codigos WHERE turma = ?').bind(turma).first();
   const { n: totalSemestreAtual } = await db.prepare('SELECT COUNT(*) AS n FROM codigos').first();
-  const { results: existentesRows } = await db.prepare('SELECT hash FROM codigos').all();
-  const existentesSet = new Set(existentesRows.map((r) => r.hash));
-
-  let novos = 0;
-  for (const h of registrosUnicos.keys()) {
-    if (!existentesSet.has(h)) novos++;
+  const { results: existentesRows } = await db.prepare('SELECT hash, hash_acesso, turma, id_publico FROM codigos').all();
+  const existentesMap = new Map();
+  for (const r of existentesRows) {
+    existentesMap.set(r.hash, r);
+    if (r.hash_acesso) existentesMap.set(r.hash_acesso, r);
   }
+
+  // Item 5: conflito com código ou hash já existente (em hash ou hash_acesso) retorna 409 e não grava nada.
+  const conflitos = [];
+  for (const h of registrosUnicos.keys()) {
+    const ex = existentesMap.get(h);
+    if (ex) {
+      conflitos.push({ hash_prefixo: h.slice(0, 10), turma_existente: ex.turma, id_publico: ex.id_publico || null });
+    }
+  }
+  if (conflitos.length) {
+    return resposta(409, {
+      erro: `${conflitos.length} código(s)/hash(es) já existe(m) no banco. Nenhum registro do lote foi gravado.`,
+      conflitos,
+    });
+  }
+
+  const novos = registrosUnicos.size;
 
   if (!forcar && (Number(totalTurmaAtual) + novos > maxTurma)) {
     return resposta(400, {
@@ -142,16 +158,22 @@ export async function cadastrarCodigos(request, env) {
     });
   }
 
+  const gerarIdPublico = () => {
+    const arr = new Uint8Array(4);
+    crypto.getRandomValues(arr);
+    return 'EST-' + [...arr].map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+  };
+
   const cmds = [];
+  const criados = [];
   for (const reg of registrosUnicos.values()) {
+    const idPublico = gerarIdPublico();
+    criados.push({ hash: reg.hash, id_publico: idPublico });
     cmds.push(
       db.prepare(
-        `INSERT INTO codigos (hash, turma, codigo_exibicao, nome_aluno, email_aluno) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(hash) DO UPDATE SET
-           codigo_exibicao = COALESCE(excluded.codigo_exibicao, codigos.codigo_exibicao),
-           nome_aluno = COALESCE(excluded.nome_aluno, codigos.nome_aluno),
-           email_aluno = COALESCE(excluded.email_aluno, codigos.email_aluno)`
-      ).bind(reg.hash, turma, reg.codigo_exibicao, reg.nome_aluno, reg.email_aluno)
+        `INSERT INTO codigos (hash, hash_acesso, id_publico, turma, codigo_exibicao, nome_aluno, email_aluno, sessao_rev)
+         VALUES (?, ?, ?, ?, NULL, ?, ?, 0)`
+      ).bind(reg.hash, reg.hash, idPublico, turma, reg.nome_aluno, reg.email_aluno)
     );
   }
   await db.batch(cmds);
@@ -166,12 +188,191 @@ export async function cadastrarCodigos(request, env) {
     turma,
     recebidos: registrosUnicos.size,
     novos,
-    ja_existiam: registrosUnicos.size - novos,
+    ja_existiam: 0,
+    criados,
     total_turma: novoTotalTurma,
     total_semestre: novoTotalSemestre,
     limite_turma: maxTurma,
     limite_semestre: maxSemestre,
     aviso,
+  });
+}
+
+export async function editarAluno(request, db, idPublico) {
+  let b;
+  try { b = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
+  const reg = await db.prepare('SELECT hash, id_publico, turma, nome_aluno, email_aluno FROM codigos WHERE id_publico = ?').bind(idPublico).first();
+  if (!reg) return resposta(404, { erro: 'Estudante não encontrado.' });
+  const nome = b?.nome_aluno !== undefined ? String(b.nome_aluno ?? '').trim().slice(0, 120) : reg.nome_aluno;
+  const email = b?.email_aluno !== undefined ? String(b.email_aluno ?? '').trim().slice(0, 160) : reg.email_aluno;
+  await db.prepare('UPDATE codigos SET nome_aluno = ?, email_aluno = ? WHERE id_publico = ?')
+    .bind(nome || null, email || null, idPublico).run();
+  return resposta(200, { ok: true, id_publico: idPublico, nome_aluno: nome || '', email_aluno: email || '' });
+}
+
+export async function regenerarCodigoAluno(request, db, idPublico) {
+  let b;
+  try { b = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
+  const novoHash = String(b?.hash_acesso ?? '').trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(novoHash)) {
+    return resposta(400, { erro: 'Informe hash_acesso SHA-256 válido (64 hex).' });
+  }
+  const reg = await db.prepare('SELECT hash, id_publico FROM codigos WHERE id_publico = ?').bind(idPublico).first();
+  if (!reg) return resposta(404, { erro: 'Estudante não encontrado.' });
+  const colisao = await db.prepare('SELECT id_publico FROM codigos WHERE hash = ? OR hash_acesso = ?').bind(novoHash, novoHash).first();
+  if (colisao) return resposta(409, { erro: 'Hash já em uso por outro estudante.' });
+  await db.prepare('UPDATE codigos SET hash_acesso = ?, codigo_exibicao = NULL, sessao_rev = sessao_rev + 1 WHERE id_publico = ?')
+    .bind(novoHash, idPublico).run();
+  return resposta(200, { ok: true, id_publico: idPublico });
+}
+
+export async function regenerarCodigosTurma(request, db, turma) {
+  let b;
+  try { b = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
+  const itens = Array.isArray(b?.alunos) ? b.alunos : [];
+  if (!itens.length) return resposta(400, { erro: 'Informe a lista de alunos com id_publico e hash_acesso.' });
+  const { results: existentes } = await db.prepare('SELECT hash, hash_acesso, id_publico FROM codigos').all();
+  const usados = new Set();
+  for (const r of existentes) { usados.add(r.hash); if (r.hash_acesso) usados.add(r.hash_acesso); }
+  const cmds = [];
+  for (const it of itens) {
+    const idPub = String(it?.id_publico ?? '').trim().toUpperCase();
+    const novoHash = String(it?.hash_acesso ?? '').trim().toLowerCase();
+    if (!idPub || !/^[a-f0-9]{64}$/.test(novoHash)) return resposta(400, { erro: 'id_publico ou hash_acesso inválido.' });
+    if (usados.has(novoHash)) return resposta(409, { erro: `Conflito de hash detectado para ${idPub}. Nada foi alterado.` });
+    usados.add(novoHash);
+    cmds.push(
+      db.prepare('UPDATE codigos SET hash_acesso = ?, codigo_exibicao = NULL, sessao_rev = sessao_rev + 1 WHERE id_publico = ? AND turma = ?')
+        .bind(novoHash, idPub, turma)
+    );
+  }
+  await db.batch(cmds);
+  return resposta(200, { ok: true, turma, atualizados: cmds.length });
+}
+
+// Item 10: Calibração cega persistida por lote_id e módulo
+export async function gerarLoteCalibracao(request, db) {
+  let b = {};
+  try { b = await request.json(); } catch { /* opcional */ }
+  const moduloId = String(b?.modulo_id ?? '').trim();
+  const tamanho = Math.min(100, Math.max(1, Number(b?.tamanho || 30)));
+  if (!moduloId) return resposta(400, { erro: 'Informe modulo_id.' });
+
+  const { results: elegiveis } = await db.prepare(
+    `SELECT t.id AS tentativa_id
+     FROM tentativas t
+     JOIN questoes q ON q.id = t.questao_id
+     JOIN avaliacoes av ON av.tentativa_id = t.id
+     WHERE q.modulo_id = ?
+       AND t.situacao != 'confronto'
+       AND av.niveis_sugeridos IS NOT NULL
+       AND av.validado_em IS NULL
+     ORDER BY RANDOM()
+     LIMIT ?`
+  ).bind(moduloId, tamanho).all();
+
+  if (!elegiveis.length) {
+    return resposta(404, { erro: 'Nenhuma tentativa elegível (corrigida pela IA e não revisada pelo docente) para este módulo.' });
+  }
+
+  const loteArr = new Uint8Array(4);
+  crypto.getRandomValues(loteArr);
+  const loteId = `LOT-${moduloId.toUpperCase().slice(0, 6)}-${[...loteArr].map((x) => x.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+
+  const cmds = [
+    db.prepare('UPDATE calibracao_lotes SET ativo = 0 WHERE modulo_id = ?').bind(moduloId),
+    db.prepare('INSERT INTO calibracao_lotes (lote_id, modulo_id, ativo) VALUES (?, ?, 1)').bind(loteId, moduloId),
+  ];
+
+  elegiveis.forEach((row, idx) => {
+    const idArr = new Uint8Array(4);
+    crypto.getRandomValues(idArr);
+    const idAmostra = `AM-${[...idArr].map((x) => x.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+    cmds.push(
+      db.prepare('INSERT INTO calibracao_amostras (id_amostra, lote_id, tentativa_id, modulo_id, ordem) VALUES (?, ?, ?, ?, ?)')
+        .bind(idAmostra, loteId, row.tentativa_id, moduloId, idx + 1)
+    );
+  });
+
+  await db.batch(cmds);
+  return resposta(201, { ok: true, lote_id: loteId, modulo_id: moduloId, total: elegiveis.length });
+}
+
+export async function exportarCalibracaoLote(db, url, tipo) {
+  const moduloId = (url.searchParams.get('modulo_id') || '').trim();
+  const loteParam = (url.searchParams.get('lote_id') || '').trim();
+  const sep = url.searchParams.get('sep') === 'ponto_virgula' ? ';' : ',';
+
+  let lote = null;
+  if (loteParam) {
+    lote = await db.prepare('SELECT lote_id, modulo_id FROM calibracao_lotes WHERE lote_id = ?').bind(loteParam).first();
+  } else if (moduloId) {
+    lote = await db.prepare('SELECT lote_id, modulo_id FROM calibracao_lotes WHERE modulo_id = ? AND ativo = 1 ORDER BY criado_em DESC LIMIT 1').bind(moduloId).first();
+  } else {
+    return resposta(400, { erro: 'Informe modulo_id ou lote_id.' });
+  }
+  if (!lote) return resposta(404, { erro: 'Nenhum lote de calibração ativo encontrado. Gere um lote primeiro.' });
+
+  const { results } = await db.prepare(
+    `SELECT ca.id_amostra, ca.lote_id, q.modulo_id, q.enunciado, t.ordem_visual,
+            t.questao_id, t.escolha_inicial, t.justificativa, t.confronto, t.escolha_final, t.replica,
+            av.niveis_sugeridos
+     FROM calibracao_amostras ca
+     JOIN tentativas t ON t.id = ca.tentativa_id
+     JOIN questoes q ON q.id = t.questao_id
+     JOIN avaliacoes av ON av.tentativa_id = t.id
+     WHERE ca.lote_id = ?
+     ORDER BY ca.ordem ASC`
+  ).bind(lote.lote_id).all();
+
+  if (tipo === 'ia') {
+    const cab = ['lote_id', 'id_amostra', 'ia_conceitos', 'ia_dados', 'ia_comparacao', 'ia_confronto'];
+    const rows = results.map((r) => {
+      const ia = extrairMapaNiveis(r.niveis_sugeridos)?.criterios;
+      return [
+        r.lote_id, r.id_amostra,
+        ia?.conceitos.nivel ?? '', ia?.dados.nivel ?? '', ia?.comparacao.nivel ?? '', ia?.confronto.nivel ?? '',
+      ];
+    });
+    return new Response(gerarCsv(cab, rows, sep), {
+      headers: {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="calibracao_ia_chave-${lote.lote_id}.csv"`,
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  // calibracao_docente_cega.csv: NENHUM dado da IA
+  const letrasVis = ['A', 'B', 'C', 'D'];
+  const rows = [];
+  for (const r of results) {
+    const { results: alts } = await db.prepare('SELECT letra, texto, valor FROM alternativas WHERE questao_id = ?').bind(r.questao_id).all();
+    let ordem = null;
+    if (r.ordem_visual) { try { ordem = JSON.parse(r.ordem_visual); } catch {} }
+    if (!Array.isArray(ordem) || !ordem.length) ordem = alts.map((a) => a.letra).sort();
+    const mapa = new Map(alts.map((a) => [a.letra, a]));
+    const altsExib = ordem.map((lp, idx) => `${letrasVis[idx]}) ${mapa.get(lp)?.texto || ''}`).join(' | ');
+    const visDe = (lp) => { const idx = ordem.indexOf(lp); return idx >= 0 ? `${letrasVis[idx]} (${lp})` : lp; };
+    const gab = alts.find((a) => Number(a.valor) === 100);
+    rows.push([
+      r.lote_id, r.id_amostra, r.modulo_id, r.enunciado, altsExib,
+      gab ? visDe(gab.letra) : '', visDe(r.escolha_inicial), r.justificativa,
+      r.confronto || '', visDe(r.escolha_final), r.replica || '',
+      '', '', '', '',
+    ]);
+  }
+  const cab = [
+    'lote_id', 'id_amostra', 'modulo', 'enunciado', 'alternativas_exibidas',
+    'gabarito', 'escolha_inicial', 'justificativa', 'confronto', 'decisao_final', 'replica',
+    'doc_conceitos', 'doc_dados', 'doc_comparacao', 'doc_confronto',
+  ];
+  return new Response(gerarCsv(cab, rows, sep), {
+    headers: {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename="calibracao_docente_cega-${lote.lote_id}.csv"`,
+      'Cache-Control': 'no-store',
+    },
   });
 }
 
@@ -182,7 +383,7 @@ export async function obterResumoPainel(env, url) {
   const { maxTurma, maxSemestre } = obterLimitesTurma(env);
 
   const { results: modulos } = await db.prepare(
-    `SELECT m.id, m.versao, m.titulo, m.abre_em, m.fecha_em, m.duracao_min, m.publicado_em,
+    `SELECT m.id, m.versao, m.titulo, m.abre_em, m.fecha_em, m.duracao_min, m.arquivado, m.publicado_em,
             (SELECT COUNT(*) FROM questoes q WHERE q.modulo_id = m.id AND q.versao = m.versao) AS total_questoes,
             (SELECT COUNT(*) FROM sessoes_modulo s WHERE s.modulo_id = m.id AND s.versao = m.versao) AS sessoes_iniciadas,
             (SELECT COUNT(*) FROM sessoes_modulo s WHERE s.modulo_id = m.id AND s.versao = m.versao AND s.concluido_em IS NOT NULL) AS sessoes_concluidas,
@@ -375,7 +576,7 @@ export async function listarExcecoes(db, url) {
   binds.push(limite);
 
   const { results } = await db.prepare(
-    `SELECT t.id AS tentativa_id, t.codigo_hash, c.turma, c.codigo_exibicao, c.nome_aluno, c.email_aluno,
+    `SELECT t.id AS tentativa_id, t.codigo_hash, t.ordem_visual, c.turma, c.id_publico, c.nome_aluno, c.email_aluno,
             q.modulo_id, m.titulo AS modulo_titulo,
             q.ordem, q.enunciado, q.conceitos_chave, q.justificativa_esperada,
             t.escolha_inicial, ai.valor AS valor_inicial, ai.texto AS texto_inicial,
@@ -401,11 +602,22 @@ export async function listarExcecoes(db, url) {
      LIMIT ?`
   ).bind(...binds).all();
 
+  const letrasVis = ['A', 'B', 'C', 'D'];
+  const formatarLetra = (letraPlan, ordemJson) => {
+    if (!letraPlan) return '';
+    let ordem = null;
+    if (ordemJson) { try { ordem = JSON.parse(ordemJson); } catch {} }
+    if (!Array.isArray(ordem)) return letraPlan;
+    const idx = ordem.indexOf(letraPlan);
+    if (idx === -1) return letraPlan;
+    return `${letrasVis[idx]} (${letraPlan})`;
+  };
   const itens = results.map((r) => ({
     tentativa_id: r.tentativa_id,
     turma: r.turma,
-    codigo_ref: String(r.codigo_hash).slice(0, 10),
-    codigo_exibicao: r.codigo_exibicao || String(r.codigo_hash).slice(0, 10),
+    id_publico: r.id_publico || '',
+    codigo_ref: r.id_publico || '',
+    codigo_exibicao: r.id_publico || '',
     nome_aluno: r.nome_aluno || '',
     email_aluno: r.email_aluno || '',
     modulo_id: r.modulo_id,
@@ -415,9 +627,11 @@ export async function listarExcecoes(db, url) {
     conceitos_chave: r.conceitos_chave,
     justificativa_esperada: r.justificativa_esperada,
     escolha_inicial: r.escolha_inicial,
+    escolha_inicial_rotulo: formatarLetra(r.escolha_inicial, r.ordem_visual),
     valor_inicial: r.valor_inicial,
     texto_inicial: r.texto_inicial,
     escolha_final: r.escolha_final,
+    escolha_final_rotulo: formatarLetra(r.escolha_final, r.ordem_visual),
     valor_final: r.valor_final,
     texto_final: r.texto_final,
     justificativa: r.justificativa,
@@ -501,12 +715,13 @@ export async function validarTentativaDocente(request, db, tentativaId) {
 
   await db.batch([
     db.prepare(
-      `INSERT INTO avaliacoes (tentativa_id, modelo, niveis_validados, nota, flag_revisao, publicado_em, validado_em)
-       VALUES (?, ?, ?, ?, 0, ?, ?)
+      `INSERT INTO avaliacoes (tentativa_id, modelo, niveis_validados, nota, flag_revisao, motivo_flag, publicado_em, validado_em)
+       VALUES (?, ?, ?, ?, 0, NULL, ?, ?)
        ON CONFLICT(tentativa_id) DO UPDATE SET
          niveis_validados = excluded.niveis_validados,
          nota = excluded.nota,
          flag_revisao = 0,
+         motivo_flag = NULL,
          publicado_em = COALESCE(avaliacoes.publicado_em, excluded.publicado_em),
          validado_em = excluded.validado_em`
     ).bind(reg.id, reg.modelo || 'docente', niveisValidadosJson, calculo.nota, publicadoEm, agora),
@@ -576,8 +791,35 @@ export async function validarTodasContestacoes(db) {
   });
 }
 
+export async function arquivarModulo(request, db, moduloId) {
+  let b = {};
+  try { b = await request.json(); } catch { /* opcional */ }
+  const arquivar = b?.arquivado === undefined ? 1 : (b.arquivado ? 1 : 0);
+  const m = await db.prepare('SELECT id, versao FROM modulos WHERE id = ? AND ativo = 1').bind(moduloId).first();
+  if (!m) return resposta(404, { erro: 'Módulo ativo não encontrado.' });
+  await db.prepare('UPDATE modulos SET arquivado = ? WHERE id = ? AND versao = ?').bind(arquivar, m.id, m.versao).run();
+  return resposta(200, { ok: true, modulo_id: m.id, versao: m.versao, arquivado: Boolean(arquivar) });
+}
+
+export async function definirPrazoModulo(request, db, moduloId) {
+  let b;
+  try { b = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
+  const fechaEm = typeof b?.fecha_em === 'string' ? b.fecha_em.trim() : '';
+  if (!fechaEm || Number.isNaN(Date.parse(fechaEm))) {
+    return resposta(400, { erro: 'Informe fecha_em como uma data ISO válida.' });
+  }
+  const m = await db.prepare('SELECT id, versao, abre_em FROM modulos WHERE id = ? AND ativo = 1').bind(moduloId).first();
+  if (!m) return resposta(404, { erro: 'Módulo ativo não encontrado.' });
+  if (m.abre_em && Date.parse(fechaEm) <= Date.parse(m.abre_em)) {
+    return resposta(400, { erro: 'fecha_em deve ser posterior a abre_em.' });
+  }
+  await db.prepare('UPDATE modulos SET fecha_em = ? WHERE id = ? AND versao = ?')
+    .bind(new Date(fechaEm).toISOString(), m.id, m.versao).run();
+  return resposta(200, { ok: true, modulo_id: m.id, versao: m.versao, fecha_em: new Date(fechaEm).toISOString() });
+}
+
 async function montarDadosNotasModulo(db, moduloId, turmaFiltro) {
-  const m = await db.prepare('SELECT id, versao, titulo, abre_em, fecha_em FROM modulos WHERE id = ? AND ativo = 1').bind(moduloId).first();
+  const m = await db.prepare('SELECT id, versao, titulo, abre_em, fecha_em, duracao_min, arquivado FROM modulos WHERE id = ? AND ativo = 1').bind(moduloId).first();
   if (!m) return null;
 
   const { n: totalQuestoes } = await db.prepare('SELECT COUNT(*) AS n FROM questoes WHERE modulo_id = ? AND versao = ?').bind(m.id, m.versao).first();
@@ -585,12 +827,12 @@ async function montarDadosNotasModulo(db, moduloId, turmaFiltro) {
   const whereCod = turmaFiltro ? 'WHERE c.turma = ?' : '';
   const bindsCod = turmaFiltro ? [turmaFiltro] : [];
   const { results: alunos } = await db.prepare(
-    `SELECT c.hash, c.turma, c.codigo_exibicao, c.nome_aluno, c.email_aluno,
+    `SELECT c.hash, c.turma, c.id_publico, c.nome_aluno, c.email_aluno,
             s.iniciado_em, s.concluido_em, s.protocolo
      FROM codigos c
      LEFT JOIN sessoes_modulo s ON s.codigo_hash = c.hash AND s.modulo_id = ? AND s.versao = ?
      ${whereCod}
-     ORDER BY c.turma ASC, COALESCE(c.nome_aluno, c.hash) ASC`
+     ORDER BY c.turma ASC, COALESCE(c.nome_aluno, c.id_publico) ASC`
   ).bind(m.id, m.versao, ...bindsCod).all();
 
   const whereTent = turmaFiltro ? 'AND c.turma = ?' : '';
@@ -610,13 +852,14 @@ async function montarDadosNotasModulo(db, moduloId, turmaFiltro) {
   for (const t of tents) {
     if (!porAluno.has(t.codigo_hash)) {
       porAluno.set(t.codigo_hash, {
-        respondidas: 0, avaliadas: 0, excecoes: 0,
+        respondidas: 0, avaliadas: 0, pendentes: 0, excecoes: 0,
         acerto_direto: 0, aprendizagem_mediada: 0, recuo_sob_pressao: 0,
         soma_nota: 0,
       });
     }
     const a = porAluno.get(t.codigo_hash);
     if (t.situacao !== 'confronto') a.respondidas++;
+    if (t.situacao === 'pendente') a.pendentes++;
     if (t.flag_revisao === 1 || t.situacao === 'sugerida') a.excecoes++;
     if (t.nota !== null && t.nota !== undefined && ['publicada', 'validada'].includes(t.situacao)) {
       a.avaliadas++;
@@ -632,25 +875,44 @@ async function montarDadosNotasModulo(db, moduloId, turmaFiltro) {
   }
 
   const totalQ = Number(totalQuestoes || 5);
+  const agora = Date.now();
+  const moduloEncerrado = Boolean(m.fecha_em && agora >= Date.parse(m.fecha_em));
   const linhas = alunos.map((al) => {
     const st = porAluno.get(al.hash) || {
-      respondidas: 0, avaliadas: 0, excecoes: 0,
+      respondidas: 0, avaliadas: 0, pendentes: 0, excecoes: 0,
       acerto_direto: 0, aprendizagem_mediada: 0, recuo_sob_pressao: 0, soma_nota: 0,
     };
+    const tempoIndEsgotado = Boolean(al.iniciado_em && agora > Math.min(
+      Date.parse(al.iniciado_em) + Number(m.duracao_min || 50) * 60 * 1000,
+      m.fecha_em ? Date.parse(m.fecha_em) : Infinity
+    ));
+    const prazoFechadoParaAluno = moduloEncerrado || tempoIndEsgotado;
+
     let status = 'nao_iniciado';
-    if (al.concluido_em) {
-      if (st.excecoes > 0) status = 'em_revisao';
-      else if (st.avaliadas >= totalQ) status = 'avaliado';
-      else status = 'concluido_aguardando_ia';
+    let notaModulo = null;
+    if (st.excecoes > 0) {
+      status = 'em_revisao';
+    } else if (st.pendentes > 0) {
+      // Resposta entregue e ainda não corrigida NUNCA vale 0: módulo fica "em_avaliacao"
+      status = 'em_avaliacao';
+    } else if (al.concluido_em && st.avaliadas >= totalQ) {
+      status = 'avaliado';
+      notaModulo = arredondar1(st.soma_nota / totalQ);
+    } else if (prazoFechadoParaAluno) {
+      // Questões sem réplica enviada (incl. confronto ou módulo não entregue) valem 0 após encerramento
+      status = st.respondidas === 0 && !al.iniciado_em ? 'nao_entregue' : 'avaliado';
+      notaModulo = arredondar1(st.soma_nota / totalQ);
+    } else if (al.concluido_em) {
+      status = 'em_avaliacao';
     } else if (al.iniciado_em) {
       status = 'em_andamento';
     }
-    const notaModulo = st.avaliadas >= totalQ ? arredondar1(st.soma_nota / totalQ) : null;
     const notaParcial = st.avaliadas > 0 && st.avaliadas < totalQ ? arredondar1(st.soma_nota / st.avaliadas) : null;
     return {
       turma: al.turma,
       codigo_hash: al.hash,
-      codigo_exibicao: al.codigo_exibicao || '',
+      id_publico: al.id_publico || '',
+      codigo_exibicao: al.id_publico || '',
       nome_aluno: al.nome_aluno || '',
       email_aluno: al.email_aluno || '',
       modulo_id: m.id,
@@ -724,17 +986,17 @@ export async function exportarNotasCsv(db, url) {
   if (formato === 'classroom') {
     if (!moduloId) {
       const { results: modulos } = await db.prepare(
-        'SELECT id, titulo FROM modulos WHERE ativo = 1 ORDER BY publicado_em ASC'
-      ).all();
+        'SELECT id, titulo, fecha_em FROM modulos WHERE ativo = 1 AND arquivado = 0 AND fecha_em IS NOT NULL AND fecha_em <= ? ORDER BY publicado_em ASC'
+      ).bind(new Date().toISOString()).all();
       const whereCod = turmaFiltro ? 'WHERE turma = ?' : '';
       const bindsCod = turmaFiltro ? [turmaFiltro] : [];
       const { results: alunos } = await db.prepare(
-        `SELECT hash, turma, codigo_exibicao, nome_aluno, email_aluno FROM codigos ${whereCod} ORDER BY turma ASC, COALESCE(nome_aluno, hash) ASC`
+        `SELECT hash, turma, id_publico, nome_aluno, email_aluno FROM codigos ${whereCod} ORDER BY turma ASC, COALESCE(nome_aluno, id_publico) ASC`
       ).bind(...bindsCod).all();
       const mapa = new Map(alunos.map((a) => [a.hash, {
         nome_aluno: a.nome_aluno || '',
         email_aluno: a.email_aluno || '',
-        codigo: a.codigo_exibicao || a.hash,
+        codigo: a.id_publico || '',
         turma: a.turma,
         notas: [],
       }]));
@@ -748,11 +1010,12 @@ export async function exportarNotasCsv(db, url) {
       }
       const cab = ['Nome', 'E-mail', 'Código', 'Turma', 'Nota do Módulo', 'Status'];
       const rows = [...mapa.values()].map((reg) => {
-        const media = reg.notas.length ? arredondar1(reg.notas.reduce((a, b) => a + b, 0) / reg.notas.length) : null;
+        const consolidado = modulos.length > 0 && reg.notas.length === modulos.length;
+        const media = consolidado ? arredondar1(reg.notas.reduce((a, b) => a + b, 0) / modulos.length) : null;
         return [
           reg.nome_aluno, reg.email_aluno, reg.codigo, reg.turma,
           fmtNum(aplicarEscala(media)),
-          media !== null ? 'consolidado' : 'pendente',
+          consolidado ? 'consolidado' : 'pendente',
         ];
       });
       const csv = gerarCsv(cab, rows, sep);
@@ -934,10 +1197,13 @@ export async function apagarRespostas(request, db) {
   }
 
   let cmds = [];
+  let idxAv = 0, idxTent = 0, idxSes = 0, idxCod = -1;
   if (escopo === 'modulo') {
     if (!moduloId) return resposta(400, { erro: 'Informe o modulo_id.' });
     if (apagarCodigos) return resposta(400, { erro: 'Não é possível apagar códigos ao limpar apenas um módulo.' });
     cmds = [
+      db.prepare('DELETE FROM calibracao_amostras WHERE modulo_id = ?').bind(moduloId),
+      db.prepare('DELETE FROM calibracao_lotes WHERE modulo_id = ?').bind(moduloId),
       db.prepare(
         `DELETE FROM avaliacoes WHERE tentativa_id IN (
           SELECT t.id FROM tentativas t JOIN questoes q ON q.id = t.questao_id WHERE q.modulo_id = ?
@@ -950,9 +1216,15 @@ export async function apagarRespostas(request, db) {
       ).bind(moduloId),
       db.prepare('DELETE FROM sessoes_modulo WHERE modulo_id = ?').bind(moduloId),
     ];
+    idxAv = 2; idxTent = 3; idxSes = 4;
   } else if (escopo === 'turma') {
     if (!turma) return resposta(400, { erro: 'Informe o nome da turma.' });
     cmds = [
+      db.prepare(
+        `DELETE FROM calibracao_amostras WHERE tentativa_id IN (
+          SELECT t.id FROM tentativas t JOIN codigos c ON c.hash = t.codigo_hash WHERE c.turma = ?
+        )`
+      ).bind(turma),
       db.prepare(
         `DELETE FROM avaliacoes WHERE tentativa_id IN (
           SELECT t.id FROM tentativas t JOIN codigos c ON c.hash = t.codigo_hash WHERE c.turma = ?
@@ -969,22 +1241,28 @@ export async function apagarRespostas(request, db) {
         )`
       ).bind(turma),
     ];
+    idxAv = 1; idxTent = 2; idxSes = 3;
     if (apagarCodigos) {
       cmds.push(db.prepare('DELETE FROM codigos WHERE turma = ?').bind(turma));
+      idxCod = 4;
     }
   } else {
     cmds = [
+      db.prepare('DELETE FROM calibracao_amostras'),
+      db.prepare('DELETE FROM calibracao_lotes'),
       db.prepare('DELETE FROM avaliacoes'),
       db.prepare('DELETE FROM tentativas'),
       db.prepare('DELETE FROM sessoes_modulo'),
     ];
+    idxAv = 2; idxTent = 3; idxSes = 4;
     if (apagarCodigos) {
       cmds.push(db.prepare('DELETE FROM codigos'));
+      idxCod = 5;
     }
   }
 
   const results = await db.batch(cmds);
-  const ch = (i) => Number(results[i]?.meta?.changes ?? 0);
+  const ch = (i) => (i >= 0 ? Number(results[i]?.meta?.changes ?? 0) : 0);
 
   return resposta(200, {
     ok: true,
@@ -992,10 +1270,10 @@ export async function apagarRespostas(request, db) {
     modulo_id: escopo === 'modulo' ? moduloId : null,
     turma: escopo === 'turma' ? turma : null,
     apagados: {
-      avaliacoes: ch(0),
-      tentativas: ch(1),
-      sessoes_modulo: ch(2),
-      codigos: apagarCodigos && escopo !== 'modulo' ? ch(3) : 0,
+      avaliacoes: ch(idxAv),
+      tentativas: ch(idxTent),
+      sessoes_modulo: ch(idxSes),
+      codigos: idxCod >= 0 ? ch(idxCod) : 0,
     },
   });
 }

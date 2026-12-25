@@ -4,11 +4,18 @@ import { gerarConfronto } from './confronto.js';
 import { CRITERIOS_RUBRICA, processarFila, avaliarUmaTentativa, reprocessarTentativaComIA } from './avaliador.js';
 import {
   apagarRespostas,
+  arquivarModulo,
   cadastrarCodigos,
+  definirPrazoModulo,
+  editarAluno,
+  exportarCalibracaoLote,
   exportarNotasCsv,
   exportarNotasJson,
+  gerarLoteCalibracao,
   listarExcecoes,
   obterResumoPainel,
+  regenerarCodigoAluno,
+  regenerarCodigosTurma,
   validarTentativaDocente,
   validarTodasContestacoes,
 } from './admin.js';
@@ -17,6 +24,7 @@ const QUESTOES_POR_MODULO = 5;
 const MIN_ALTERNATIVAS = 2;
 const LETRAS = ['A', 'B', 'C', 'D'];
 const TTL_SESSAO_SEG = 4 * 60 * 60;
+const TOLERANCIA_INICIAL_MS = 10 * 1000;
 const TOLERANCIA_REPLICA_MS = 60 * 1000;
 const JANELA_CONTESTACAO_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -61,13 +69,16 @@ async function hmacHex(segredo, texto) {
   return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+// Item 8 / Prompt B Item 3: SESSION_SECRET estrito, sem fallback (nunca ADMIN_TOKEN).
 function segredoSessao(env) {
-  return env.SESSION_SECRET || env.ADMIN_TOKEN || '';
+  return String(env?.SESSION_SECRET ?? '').trim();
 }
 
 async function criarTokenSessao(env, payload) {
+  const segredo = segredoSessao(env);
+  if (!segredo) throw new Error('SESSION_SECRET não configurado no servidor.');
   const corpo = toBase64Url(JSON.stringify(payload));
-  const ass = await hmacHex(segredoSessao(env), corpo);
+  const ass = await hmacHex(segredo, corpo);
   return `${corpo}.${ass}`;
 }
 
@@ -75,13 +86,18 @@ async function verificarTokenSessao(request, env) {
   const auth = request.headers.get('Authorization') ?? '';
   if (!auth.startsWith('Bearer ')) return null;
   const [corpo, ass] = auth.slice(7).split('.');
-  if (!corpo || !ass || !segredoSessao(env)) return null;
-  const esperada = await hmacHex(segredoSessao(env), corpo);
+  const segredo = segredoSessao(env);
+  if (!corpo || !ass || !segredo) return null;
+  const esperada = await hmacHex(segredo, corpo);
   if (!tokenIgual(ass, esperada)) return null;
   try {
     const dados = JSON.parse(fromBase64Url(corpo));
     if (!dados.hash || !dados.exp || dados.exp < Math.floor(Date.now() / 1000)) return null;
-    return dados;
+    // Item 6: verifica revogação de sessão após regenerar código
+    const reg = await env.DB.prepare('SELECT sessao_rev, id_publico FROM codigos WHERE hash = ?').bind(dados.hash).first();
+    if (!reg) return null;
+    if (Number(dados.rev ?? 0) !== Number(reg.sessao_rev ?? 0)) return null;
+    return { ...dados, id_publico: reg.id_publico || dados.id_publico || '' };
   } catch {
     return null;
   }
@@ -133,12 +149,25 @@ async function verificarCloudflareAccessJwt(request, env) {
   }
 }
 
-async function autenticarAdmin(request, env) {
+function bearerAdminValido(request, env) {
   const esperado = env.ADMIN_TOKEN ? `Bearer ${env.ADMIN_TOKEN}` : '';
-  if (esperado && tokenIgual(request.headers.get('Authorization') ?? '', esperado)) {
+  return Boolean(esperado && tokenIgual(request.headers.get('Authorization') ?? '', esperado));
+}
+
+async function autenticarAdmin(request, env) {
+  if (bearerAdminValido(request, env)) {
     return true;
   }
   return await verificarCloudflareAccessJwt(request, env);
+}
+
+// Item 7: CSRF em mutações de /api/admin/* e /api/publicar sem Bearer válido
+function verificarCsrfAdmin(request, env, url) {
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) return true;
+  if (bearerAdminValido(request, env)) return true;
+  const origin = request.headers.get('Origin') ?? '';
+  const ct = (request.headers.get('Content-Type') ?? '').toLowerCase();
+  return origin === url.origin && ct.startsWith('application/json');
 }
 
 async function ordemAlternativas(codigoHash, questaoId, letrasPresentes = LETRAS) {
@@ -177,16 +206,26 @@ export default {
     if (path === '/api/publicar') {
       if (method !== 'POST') return resposta(405, { erro: 'Use POST.' });
       if (!(await autenticarAdmin(request, env))) return resposta(401, { erro: 'Token inválido.' });
+      if (!verificarCsrfAdmin(request, env, url)) return resposta(403, { erro: 'Requisição bloqueada pela proteção CSRF (Origin/Content-Type inválidos).' });
       let dados;
       try { dados = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
       const erros = validarModulo(dados);
       if (erros.length) return resposta(400, { erro: erros.join(' ') });
+      const avisos = detectarAvisosLetras(dados);
+      if (avisos.length && !dados?.confirmar_avisos) {
+        return resposta(409, {
+          erro: 'Encontradas referências a letras (A–D) nos textos. Confirme os avisos para publicar mesmo assim.',
+          avisos,
+          requer_confirmacao: true,
+        });
+      }
       try { return await publicarModulo(env.DB, dados); }
       catch (e) { console.error(e); return resposta(500, { erro: 'Falha ao gravar. Nada foi publicado.' }); }
     }
 
     if (path.startsWith('/api/admin/')) {
       if (!(await autenticarAdmin(request, env))) return resposta(401, { erro: 'Autenticação administrativa necessária.' });
+      if (!verificarCsrfAdmin(request, env, url)) return resposta(403, { erro: 'Requisição bloqueada pela proteção CSRF (Origin/Content-Type inválidos).' });
 
       if (path === '/api/admin/codigos' && method === 'POST') return await cadastrarCodigos(request, env);
       if (path === '/api/admin/resumo' && method === 'GET') return await obterResumoPainel(env, url);
@@ -194,11 +233,17 @@ export default {
       if (path === '/api/admin/excecoes/validar-todas' && method === 'POST') return await validarTodasContestacoes(env.DB);
       const mRep = /^\/api\/admin\/excecoes\/([a-zA-Z0-9_-]+)\/reprocessar$/.exec(path);
       if (mRep && method === 'POST') {
-        const res = await reprocessarTentativaComIA(env, mRep[1]);
+        let body = {};
+        try { body = await request.json(); } catch { /* corpo opcional */ }
+        const res = await reprocessarTentativaComIA(env, mRep[1], { forcar: Boolean(body?.forcar) });
         if (res.status === 'nao_encontrada') return resposta(404, { erro: 'Tentativa não encontrada.' });
         if (res.status === 'incompleta') return resposta(409, { erro: 'Tentativa ainda não concluiu a réplica.' });
+        if (res.status === 'ja_validada') return resposta(409, { erro: 'Tentativa já revisada pelo docente. Envie forcar: true para reprocessar.', requer_forcar: true });
         return resposta(200, res);
       }
+      if (path === '/api/admin/calibracao/gerar' && method === 'POST') return await gerarLoteCalibracao(request, env.DB);
+      if (path === '/api/admin/calibracao/docente' && method === 'GET') return await exportarCalibracaoLote(env.DB, url, 'docente');
+      if (path === '/api/admin/calibracao/ia' && method === 'GET') return await exportarCalibracaoLote(env.DB, url, 'ia');
       if (path === '/api/admin/exportar/notas' && method === 'GET') return await exportarNotasCsv(env.DB, url);
       if (path === '/api/admin/exportar/notas-json' && method === 'GET') return await exportarNotasJson(env.DB, url);
       if (path === '/api/admin/apagar-respostas' && method === 'POST') return await apagarRespostas(request, env.DB);
@@ -210,6 +255,16 @@ export default {
         const resumo = await processarFila(env, { limiteLote });
         return resposta(200, resumo);
       }
+      const mRegAl = /^\/api\/admin\/alunos\/(EST-[A-F0-9]{8})\/regenerar-codigo$/i.exec(path);
+      if (mRegAl && method === 'POST') return await regenerarCodigoAluno(request, env.DB, mRegAl[1].toUpperCase());
+      const mRegTurma = /^\/api\/admin\/turmas\/([^/]+)\/regenerar-codigos$/.exec(path);
+      if (mRegTurma && method === 'POST') return await regenerarCodigosTurma(request, env.DB, decodeURIComponent(mRegTurma[1]));
+      const mEditAl = /^\/api\/admin\/alunos\/(EST-[A-F0-9]{8})$/i.exec(path);
+      if (mEditAl && (method === 'PATCH' || method === 'POST')) return await editarAluno(request, env.DB, mEditAl[1].toUpperCase());
+      const mArq = /^\/api\/admin\/modulos\/([a-z0-9-]+)\/arquivar$/.exec(path);
+      if (mArq && method === 'POST') return await arquivarModulo(request, env.DB, mArq[1]);
+      const mPrazo = /^\/api\/admin\/modulos\/([a-z0-9-]+)\/prazo$/.exec(path);
+      if (mPrazo && method === 'POST') return await definirPrazoModulo(request, env.DB, mPrazo[1]);
       const mVal = /^\/api\/admin\/avaliacoes\/([a-zA-Z0-9_-]+)\/validar$/.exec(path);
       if (mVal && method === 'POST') return await validarTentativaDocente(request, env.DB, mVal[1]);
 
@@ -217,17 +272,49 @@ export default {
     }
 
     if (path === '/api/entrar' && method === 'POST') {
+      const segredo = segredoSessao(env);
+      if (!segredo) return resposta(500, { erro: 'SESSION_SECRET não configurado no servidor.' });
       let body;
       try { body = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
       const codigo = String(body?.codigo ?? '').trim().toUpperCase();
       if (!body?.aceite_privacidade) return resposta(400, { erro: 'É obrigatório confirmar ciência do aviso de privacidade e IA.' });
       if (!codigo) return resposta(400, { erro: 'Informe o código individual.' });
+
+      // Rate limit: 100 falhas por IP (somente HMAC) em 15 minutos; limpa registros > 24h.
+      const ipBruto = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() || 'desconhecido';
+      const ipHmac = await hmacHex(segredo, ipBruto);
+      await env.DB.prepare("DELETE FROM login_falhas WHERE criado_em < datetime('now', '-24 hours')").run();
+      const { n: falhas } = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM login_falhas WHERE ip_hmac = ? AND criado_em >= datetime('now', '-15 minutes')"
+      ).bind(ipHmac).first();
+      if (Number(falhas || 0) >= 100) {
+        return new Response(JSON.stringify({ erro: 'Muitas tentativas inválidas. Aguarde 15 minutos.' }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json', 'Retry-After': '900' },
+        });
+      }
+
+      // Item 6: login consulta EXCLUSIVAMENTE hash_acesso (nunca hash).
       const hash = await sha256Hex(codigo);
-      const reg = await env.DB.prepare('SELECT hash, turma FROM codigos WHERE hash = ?').bind(hash).first();
-      if (!reg) return resposta(401, { erro: 'Código não encontrado.' });
+      const reg = await env.DB.prepare('SELECT hash, turma, id_publico, sessao_rev FROM codigos WHERE hash_acesso = ?').bind(hash).first();
+      if (!reg) {
+        await env.DB.prepare('INSERT INTO login_falhas (ip_hmac) VALUES (?)').bind(ipHmac).run();
+        return resposta(401, { erro: 'Código não encontrado.' });
+      }
       const exp = Math.floor(Date.now() / 1000) + TTL_SESSAO_SEG;
-      const token = await criarTokenSessao(env, { hash: reg.hash, turma: reg.turma, exp });
-      return resposta(200, { token, turma: reg.turma, expira_em: new Date(exp * 1000).toISOString() });
+      const token = await criarTokenSessao(env, {
+        hash: reg.hash,
+        turma: reg.turma,
+        id_publico: reg.id_publico || '',
+        rev: Number(reg.sessao_rev ?? 0),
+        exp,
+      });
+      return resposta(200, {
+        token,
+        turma: reg.turma,
+        id_publico: reg.id_publico || '',
+        expira_em: new Date(exp * 1000).toISOString(),
+      });
     }
 
     const sessao = await verificarTokenSessao(request, env);
@@ -257,14 +344,44 @@ export default {
 
 // ---------------- ETAPA 1 (v2) ----------------
 
+// Item 2: Aviso sem flag /i global, sem "item", cobrindo listas (A e C, A, B e C, A ou D, A/B).
+const REGEX_REF_LETRA = /(?:[Aa]lternativas?|[Oo]p[çc](?:[ãa]o|[õo]es)|[Ll]etras?)\s+[A-D](?:(?:\s*(?:,|\/|\be\b|\bou\b)\s*)[A-D])*(?![a-zA-ZÀ-ÿ])/g;
+
+function detectarAvisosLetras(d) {
+  const avisos = [];
+  const checar = (campo, txt) => {
+    const matches = String(txt ?? '').match(REGEX_REF_LETRA);
+    if (matches?.length) {
+      avisos.push(`${campo}: "${[...new Set(matches)].join('", "')}"`);
+    }
+  };
+  for (const q of (Array.isArray(d?.questoes) ? d.questoes : [])) {
+    const id = q?.id || '?';
+    checar(`${id}.enunciado`, q?.enunciado);
+    checar(`${id}.justificativa_esperada`, q?.justificativa_esperada);
+    for (const l of LETRAS) {
+      const a = q?.alternativas?.[l];
+      if (!a) continue;
+      checar(`${id}.alt_${l}.texto`, a.texto);
+      checar(`${id}.alt_${l}.confronto`, a.confronto);
+    }
+  }
+  return avisos;
+}
+
 function validarModulo(d) {
   const erros = [];
   const texto = (v, max) => typeof v === 'string' && v.trim() !== '' && v.length <= max;
   if (!/^[a-z0-9-]{1,40}$/.test(d?.modulo?.id ?? '')) erros.push('Id do módulo: use minúsculas, números e hífen.');
   if (!texto(d?.modulo?.titulo, 120)) erros.push('Título do módulo ausente.');
   const { abre_em: a1, fecha_em: f1, duracao_min: dur } = d?.modulo ?? {};
-  if ([a1, f1].some((x) => x && Number.isNaN(Date.parse(x)))) erros.push('Data inválida.');
-  if (a1 && f1 && Date.parse(f1) <= Date.parse(a1)) erros.push('fecha_em deve ser posterior a abre_em.');
+  if (!f1 || typeof f1 !== 'string' || Number.isNaN(Date.parse(f1))) {
+    erros.push('fecha_em é obrigatório e deve ser uma data ISO válida.');
+  }
+  if (a1 && Number.isNaN(Date.parse(a1))) erros.push('abre_em inválida.');
+  if (a1 && f1 && !Number.isNaN(Date.parse(a1)) && !Number.isNaN(Date.parse(f1)) && Date.parse(f1) <= Date.parse(a1)) {
+    erros.push('fecha_em deve ser posterior a abre_em.');
+  }
   const durNum = dur === undefined || dur === null ? 50 : dur;
   if (!Number.isInteger(durNum) || durNum < 10 || durNum > 240) erros.push('duracao_min deve ser inteiro entre 10 e 240.');
   const qs = Array.isArray(d?.questoes) ? d.questoes : [];
@@ -347,7 +464,7 @@ async function listarModulos(db, sessao) {
               WHERE q.modulo_id = m.id AND q.versao = m.versao AND t.codigo_hash = ? AND t.situacao != 'confronto') AS respondidas
      FROM modulos m
      LEFT JOIN sessoes_modulo s ON s.modulo_id = m.id AND s.versao = m.versao AND s.codigo_hash = ?
-     WHERE m.ativo = 1
+     WHERE m.ativo = 1 AND m.arquivado = 0
      ORDER BY m.publicado_em DESC`
   ).bind(sessao.hash, sessao.hash).all();
 
@@ -389,19 +506,17 @@ async function iniciarOuRetomarModulo(env, sessao, moduloId) {
   if (!ses) {
     const iniciadoEm = new Date(agora).toISOString();
     await db.prepare(
-      'INSERT INTO sessoes_modulo (codigo_hash, modulo_id, versao, iniciado_em) VALUES (?,?,?,?)'
+      'INSERT OR IGNORE INTO sessoes_modulo (codigo_hash, modulo_id, versao, iniciado_em) VALUES (?,?,?,?)'
     ).bind(sessao.hash, m.id, m.versao, iniciadoEm).run();
-    ses = { iniciado_em: iniciadoEm };
+    ses = await db.prepare(
+      'SELECT * FROM sessoes_modulo WHERE codigo_hash = ? AND modulo_id = ? AND versao = ?'
+    ).bind(sessao.hash, m.id, m.versao).first();
   }
 
   const expiraMs = Math.min(
     Date.parse(ses.iniciado_em) + m.duracao_min * 60 * 1000,
     m.fecha_em ? Date.parse(m.fecha_em) : Infinity
   );
-  if (agora > expiraMs) {
-    return resposta(403, { erro: 'Tempo individual deste módulo encerrado.' });
-  }
-
   const { results: qs } = await db.prepare(
     'SELECT id, ordem, enunciado FROM questoes WHERE modulo_id = ? AND versao = ? ORDER BY ordem ASC'
   ).bind(m.id, m.versao).all();
@@ -417,6 +532,11 @@ async function iniciarOuRetomarModulo(env, sessao, moduloId) {
     const t = mapaT.get(q.id);
     return !t || t.situacao === 'confronto';
   });
+  const tPend = pendente ? mapaT.get(pendente.id) : null;
+  const tolMs = (tPend && tPend.situacao === 'confronto' && tPend.confronto) ? TOLERANCIA_REPLICA_MS : 0;
+  if (pendente && agora > expiraMs + tolMs) {
+    return resposta(403, { erro: 'Tempo individual deste módulo encerrado.' });
+  }
 
   if (!pendente) {
     const protocolo = await gerarProtocolo(env, sessao.hash, m.id, m.versao);
@@ -447,7 +567,7 @@ async function iniciarOuRetomarModulo(env, sessao, moduloId) {
     questao: { id: pendente.id, enunciado: pendente.enunciado, alternativas: alternativasVisuais },
   };
 
-  if (tExist && tExist.situacao === 'confronto') {
+  if (tExist && tExist.situacao === 'confronto' && tExist.confronto) {
     return resposta(200, {
       ...basePayload,
       etapa: 'confronto',
@@ -486,10 +606,7 @@ async function registrarEscolhaInicial(request, env, sessao) {
   if (q.concluido_em) return resposta(409, { erro: 'Módulo já concluído.' });
 
   const expiraMs = Math.min(Date.parse(q.iniciado_em) + q.duracao_min * 60 * 1000, q.fecha_em ? Date.parse(q.fecha_em) : Infinity);
-  if (Date.now() > expiraMs) return resposta(403, { erro: 'Tempo individual encerrado.' });
-
-  const jaExiste = await db.prepare('SELECT id FROM tentativas WHERE codigo_hash = ? AND questao_id = ?').bind(sessao.hash, q.id).first();
-  if (jaExiste) return resposta(409, { erro: 'Esta questão já possui escolha inicial registrada.' });
+  if (Date.now() > expiraMs + TOLERANCIA_INICIAL_MS) return resposta(403, { erro: 'Tempo individual encerrado.' });
 
   const { results: alts } = await db.prepare('SELECT letra, texto, confronto FROM alternativas WHERE questao_id = ?').bind(q.id).all();
   const ordem = await ordemAlternativas(sessao.hash, q.id, alts.map((a) => a.letra));
@@ -500,26 +617,60 @@ async function registrarEscolhaInicial(request, env, sessao) {
   const escolhida = alts.find((a) => a.letra === letraReal);
   const outras = alts.filter((a) => a.letra !== letraReal);
 
-  const conf = await gerarConfronto(env, {
-    enunciado: q.enunciado,
-    alternativaLetra: LETRAS[escolha_visual],
-    alternativaTexto: escolhida.texto,
-    outrasAlternativas: outras.map((o) => ({ letra: LETRAS[ordem.indexOf(o.letra)], texto: o.texto })),
-    justificativa: just,
-    confrontoReserva: escolhida.confronto,
-  });
+  // Item 8: reserva atômica no D1 ANTES de chamar a IA (UNIQUE + meta.changes === 1; lease de 2 min)
+  const agoraIso = new Date().toISOString();
+  const limiteLeaseIso = new Date(Date.now() - 2 * 60 * 1000).toISOString();
+  let tentativaId = crypto.randomUUID();
 
-  const tentativaId = crypto.randomUUID();
-  await db.prepare(
-    `INSERT INTO tentativas
-      (id, codigo_hash, questao_id, escolha_inicial, justificativa, confronto, origem_confronto, tempo_resposta_seg, colou_texto, trocas_aba, situacao)
-     VALUES (?,?,?,?,?,?,?,?,?,?, 'confronto')`
+  const resIns = await db.prepare(
+    `INSERT OR IGNORE INTO tentativas
+      (id, codigo_hash, questao_id, escolha_inicial, justificativa, confronto, origem_confronto, ordem_visual, reservado_em, tempo_resposta_seg, colou_texto, trocas_aba, situacao)
+     VALUES (?,?,?,?,?, NULL, NULL, ?, ?, ?, ?, ?, 'confronto')`
   ).bind(
-    tentativaId, sessao.hash, q.id, letraReal, just, conf.texto, conf.origem,
+    tentativaId, sessao.hash, q.id, letraReal, just, JSON.stringify(ordem), agoraIso,
     Number.isFinite(Number(tempo_resposta_seg)) ? Math.max(0, Math.round(Number(tempo_resposta_seg))) : null,
     colou_texto ? 1 : 0,
     Number.isFinite(Number(trocas_aba)) ? Math.max(0, Math.round(Number(trocas_aba))) : 0
   ).run();
+
+  if (!resIns?.meta?.changes) {
+    const existente = await db.prepare(
+      'SELECT id, confronto, reservado_em FROM tentativas WHERE codigo_hash = ? AND questao_id = ?'
+    ).bind(sessao.hash, q.id).first();
+    if (!existente || existente.confronto) {
+      return resposta(409, { erro: 'Esta questão já possui escolha inicial registrada.' });
+    }
+    if (existente.reservado_em && existente.reservado_em > limiteLeaseIso) {
+      return resposta(409, { erro: 'Envio já em processamento. Aguarde alguns segundos.' });
+    }
+    // Reserva expirada (> 2 min): retoma atomicamente
+    const resRec = await db.prepare(
+      `UPDATE tentativas SET escolha_inicial = ?, justificativa = ?, ordem_visual = ?, reservado_em = ?
+       WHERE id = ? AND confronto IS NULL AND (reservado_em IS NULL OR reservado_em <= ?)`
+    ).bind(letraReal, just, JSON.stringify(ordem), agoraIso, existente.id, limiteLeaseIso).run();
+    if (!resRec?.meta?.changes) {
+      return resposta(409, { erro: 'Envio já em processamento. Aguarde alguns segundos.' });
+    }
+    tentativaId = existente.id;
+  }
+
+  let conf;
+  try {
+    conf = await gerarConfronto(env, {
+      enunciado: q.enunciado,
+      alternativaLetra: LETRAS[escolha_visual],
+      alternativaTexto: escolhida.texto,
+      outrasAlternativas: outras.map((o) => ({ letra: LETRAS[ordem.indexOf(o.letra)], texto: o.texto })),
+      justificativa: just,
+      confrontoReserva: escolhida.confronto,
+    });
+  } catch {
+    conf = { texto: escolhida.confronto, origem: 'reserva' };
+  }
+
+  await db.prepare(
+    'UPDATE tentativas SET confronto = ?, origem_confronto = ?, reservado_em = NULL WHERE id = ? AND confronto IS NULL'
+  ).bind(conf.texto, conf.origem, tentativaId).run();
 
   return resposta(201, { tentativa_id: tentativaId, confronto: conf.texto, origem_confronto: conf.origem });
 }
@@ -563,9 +714,13 @@ async function registrarReplicaFinal(request, env, sessao, ctx) {
   }
   const letraFinal = ordem[escolha_visual_final];
 
-  await db.prepare(
-    `UPDATE tentativas SET replica = ?, escolha_final = ?, situacao = 'pendente' WHERE id = ?`
-  ).bind(rep, letraFinal, t.id).run();
+  const resUpd = await db.prepare(
+    `UPDATE tentativas SET replica = ?, escolha_final = ?, situacao = 'pendente'
+     WHERE id = ? AND codigo_hash = ? AND situacao = 'confronto' AND confronto IS NOT NULL`
+  ).bind(rep, letraFinal, t.id, sessao.hash).run();
+  if (!resUpd?.meta?.changes) {
+    return resposta(409, { erro: 'Réplica já registrada ou confronto ainda não concluído.' });
+  }
 
   if (ctx && typeof ctx.waitUntil === 'function') {
     ctx.waitUntil(avaliarUmaTentativa(env, t.id).catch((e) => console.error('Falha na avaliação imediata:', e)));
@@ -598,7 +753,30 @@ async function consultarResultado(db, sessao, moduloId) {
   if (!ses?.concluido_em) return resposta(403, { erro: 'Módulo ainda não concluído.' });
 
   const agora = Date.now();
-  const gabaritoLiberado = Boolean(m.fecha_em && agora >= Date.parse(m.fecha_em));
+  const prazoEncerrado = Boolean(m.fecha_em && agora >= Date.parse(m.fecha_em));
+
+  // Item 1: Antes de fecha_em, NENHUMA rota do aluno devolve nota, pontos, níveis, trechos, trajetória, gabarito, feedback ou observação.
+  if (!prazoEncerrado) {
+    const { n: totalQ } = await db.prepare('SELECT COUNT(*) AS n FROM questoes WHERE modulo_id = ? AND versao = ?').bind(m.id, m.versao).first();
+    const { n: respQ } = await db.prepare(
+      `SELECT COUNT(*) AS n FROM tentativas t JOIN questoes q ON q.id = t.questao_id
+       WHERE t.codigo_hash = ? AND q.modulo_id = ? AND q.versao = ? AND t.situacao != 'confronto'`
+    ).bind(sessao.hash, m.id, m.versao).first();
+    return resposta(200, {
+      liberado: false,
+      titulo: m.titulo,
+      protocolo: ses.protocolo,
+      respondidas: Number(respQ || 0),
+      total_questoes: Number(totalQ || 0),
+      fecha_em: m.fecha_em || null,
+      libera_em: m.fecha_em || null,
+      mensagem: m.fecha_em
+        ? 'Envio confirmado. Notas, rubrica, feedback e gabarito serão liberados após o encerramento do prazo.'
+        : 'Envio confirmado. Aguardando definição de prazo pelo docente para liberação de notas e gabarito.',
+    });
+  }
+
+  const gabaritoLiberado = true;
 
   const { results } = await db.prepare(
     `SELECT t.id AS tentativa_id, t.questao_id, t.escolha_inicial, t.escolha_final, t.situacao,
@@ -622,13 +800,14 @@ async function consultarResultado(db, sessao, moduloId) {
   if (!todasAvaliadas) {
     return resposta(200, {
       liberado: false,
-      em_processamento: pendentes > 0,
-      pendentes,
-      gabarito_liberado: false,
       titulo: m.titulo,
       protocolo: ses.protocolo,
+      respondidas: results.length,
+      total_questoes: results.length,
+      fecha_em: m.fecha_em,
+      libera_em: m.fecha_em,
       mensagem: pendentes > 0
-        ? 'Finalizando a avaliação das suas respostas. Aguarde alguns segundos…'
+        ? 'Suas respostas ainda estão em avaliação. Volte em breve.'
         : 'Suas justificativas estão em revisão docente. Volte em breve.',
     });
   }
@@ -640,8 +819,9 @@ async function consultarResultado(db, sessao, moduloId) {
     else if (r.valor_inicial < 100 && r.valor_final > r.valor_inicial) trajetoria = 'Aprendizagem mediada (aprimorou após confronto)';
     else if (r.valor_inicial === 100 && r.valor_final < 100) trajetoria = 'Recuo sob pressão (alterou acerto inicial)';
 
-    const refData = r.validado_em || r.publicado_em;
-    const podeContestar = Boolean(refData) && !r.contestacao && (agora - Date.parse(refData) <= JANELA_CONTESTACAO_MS);
+    const baseDatas = [m.fecha_em, r.publicado_em, r.validado_em].filter(Boolean).map((d) => Date.parse(d));
+    const refMs = baseDatas.length ? Math.max(...baseDatas) : null;
+    const podeContestar = refMs !== null && !r.contestacao && (agora - refMs <= JANELA_CONTESTACAO_MS);
     let pontosEscolha = null;
     let pontosJustificativa = null;
     let criterios = [];
@@ -715,15 +895,22 @@ async function contestarAvaliacao(request, db, sessao, tentativaId) {
   if (txt.length < 20 || txt.length > 1000) return resposta(400, { erro: 'A contestação deve ter entre 20 e 1.000 caracteres.' });
 
   const reg = await db.prepare(
-    `SELECT av.tentativa_id, av.publicado_em, av.validado_em, av.contestacao, t.situacao
-     FROM avaliacoes av JOIN tentativas t ON t.id = av.tentativa_id
+    `SELECT av.tentativa_id, av.publicado_em, av.validado_em, av.contestacao, t.situacao, m.fecha_em
+     FROM avaliacoes av
+     JOIN tentativas t ON t.id = av.tentativa_id
+     JOIN questoes q ON q.id = t.questao_id
+     JOIN modulos m ON m.id = q.modulo_id AND m.versao = q.versao
      WHERE av.tentativa_id = ? AND t.codigo_hash = ?`
   ).bind(tentativaId, sessao.hash).first();
 
   if (!reg || !['publicada', 'validada'].includes(reg.situacao)) return resposta(404, { erro: 'Avaliação não disponível para contestação.' });
   if (reg.contestacao) return resposta(409, { erro: 'Contestação já registrada.' });
-  const refData = reg.validado_em || reg.publicado_em;
-  if (!refData || Date.now() - Date.parse(refData) > JANELA_CONTESTACAO_MS) {
+  if (!reg.fecha_em || Date.now() < Date.parse(reg.fecha_em)) {
+    return resposta(403, { erro: 'Contestações só são permitidas após o encerramento do prazo do módulo.' });
+  }
+  const baseDatas = [reg.fecha_em, reg.publicado_em, reg.validado_em].filter(Boolean).map((d) => Date.parse(d));
+  const refMs = Math.max(...baseDatas);
+  if (Date.now() - refMs > JANELA_CONTESTACAO_MS) {
     return resposta(403, { erro: 'Prazo de 7 dias para contestação encerrado.' });
   }
 
