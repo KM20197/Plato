@@ -108,6 +108,7 @@ export const ADMIN_HTML = `<!doctype html>
     </nav>
 
     <div id="globalMsg"></div>
+    <div id="lgpdAlerta"></div>
 
     <div id="tab-resumo">
       <div class="card">
@@ -142,7 +143,7 @@ export const ADMIN_HTML = `<!doctype html>
 
       <div class="card">
         <h3 style="margin-top:0">Módulos ativos</h3>
-        <div class="scroll-x"><table id="tblModulos"><thead><tr><th>ID</th><th>Título</th><th>Prazo</th><th>Iniciadas</th><th>Concluídas</th><th>Média</th><th>QR Code</th></tr></thead><tbody></tbody></table></div>
+        <div class="scroll-x"><table id="tblModulos"><thead><tr><th>ID</th><th>Título</th><th>Prazo</th><th>Iniciadas</th><th>Concluídas</th><th>Média</th><th>IA × Reserva</th><th>Ações</th></tr></thead><tbody></tbody></table></div>
       </div>
     </div>
 
@@ -166,7 +167,7 @@ export const ADMIN_HTML = `<!doctype html>
             </label>
           </div>
           <div class="row-left">
-            <button id="btnValidarTodas" class="teal" type="button">Validar todas as contestações</button>
+            <button id="btnValidarTodas" class="teal" type="button">Validar exceções técnicas (0)</button>
             <button id="btnReprocessarTodas" class="sec" type="button" disabled>Reprocessar pendentes com IA (0)</button>
             <button id="btnPararLoteIA" class="danger hide" type="button">Parar</button>
             <button id="btnRecarregarRev" class="sec" type="button">Recarregar fila</button>
@@ -179,7 +180,14 @@ export const ADMIN_HTML = `<!doctype html>
         </div>
       </div>
       <div class="card">
-        <p class="muted" style="margin:0 0 8px">Clique no <strong>código do estudante</strong> para abrir suas exceções, contestações e o formulário de validação.</p>
+        <div class="row" style="margin-bottom:8px">
+          <p class="muted" style="margin:0">Clique no <strong>código do estudante</strong> para abrir suas exceções, contestações e o formulário de validação.</p>
+          <div class="row-left" id="revPager">
+            <button id="btnRevPrev" class="sec" type="button" style="padding:4px 10px;font-size:.82rem">Anterior</button>
+            <span id="revPageInfo" class="muted">Página 1 / 1</span>
+            <button id="btnRevNext" class="sec" type="button" style="padding:4px 10px;font-size:.82rem">Próxima</button>
+          </div>
+        </div>
         <div class="scroll-x">
           <table id="tblRevEstudantes">
             <thead><tr><th>Código do Estudante</th><th>Nome / E-mail</th><th>Turma</th><th>Exceções</th><th>Contestações</th><th>Status</th><th>Ação IA</th></tr></thead>
@@ -508,6 +516,17 @@ $('#filtTurma').onchange = carregarResumo;
 
 function renderResumo(d) {
   preencherSelects(d);
+  const elLgpd = $('#lgpdAlerta');
+  if (elLgpd && d.lgpd) {
+    const msgs = [];
+    if (Array.isArray(d.lgpd.faltando) && d.lgpd.faltando.length) {
+      msgs.push('<div class="msg-warn" style="margin-bottom:10px"><strong>Configuração LGPD incompleta:</strong> defina as variáveis de ambiente <code>' + d.lgpd.faltando.map(esc).join('</code>, <code>') + '</code> no Worker para completar o aviso do art. 9º da LGPD.</div>');
+    }
+    if (d.lgpd.retencao_vencida) {
+      msgs.push('<div class="msg-err" style="margin-bottom:10px"><strong>Prazo de retenção vencido</strong> (12 meses após o fim do semestre ' + esc(new Date(d.lgpd.fim_semestre).toLocaleDateString('pt-BR')) + '). Nenhum dado foi apagado automaticamente. Acesse a aba <strong>Apagar Respostas</strong> para excluir a turma manualmente.</div>');
+    }
+    elLgpd.innerHTML = msgs.join('');
+  }
   const sit = d.fila.situacoes || {};
   const uso = d.fila.uso_ia_hoje || { chamadas: 0, neurons_estimados: 0, limite_total: 9500 };
   const pctUso = Math.min(100, Math.round((uso.neurons_estimados / Math.max(1, uso.limite_total)) * 100));
@@ -585,10 +604,25 @@ function renderResumo(d) {
         <td>\${m.sessoes_iniciadas}</td>
         <td>\${m.sessoes_concluidas}</td>
         <td>\${m.media_nota !== null && m.media_nota !== undefined ? Number(m.media_nota).toFixed(1) : '—'}</td>
+        <td>\${m.confrontos_ia ?? 0} / \${m.confrontos_reserva ?? 0}\${m.modo_economico ? ' <span class="badge warn">Econ.</span>' : ''}</td>
         <td><button type="button" class="sec" data-qr-mod="\${esc(m.id)}" data-qr-tit="\${esc(m.titulo)}" style="padding:5px 9px;font-size:.82rem">QR Code</button>
+          <button type="button" class="sec" data-eco-mod="\${esc(m.id)}" data-eco-atual="\${m.modo_economico ? '1' : '0'}" style="padding:5px 9px;font-size:.82rem;margin-left:4px">\${m.modo_economico ? 'Desativar Econ.' : 'Modo Econ.'}</button>
           <button type="button" class="sec" data-arq-mod="\${esc(m.id)}" data-arq-atual="\${m.arquivado ? '1' : '0'}" style="padding:5px 9px;font-size:.82rem;margin-left:4px">\${m.arquivado ? 'Desarquivar' : 'Arquivar'}</button></td>
       </tr>\`).join('')
-    : '<tr><td colspan="7" class="muted">Nenhum módulo publicado.</td></tr>';
+    : '<tr><td colspan="8" class="muted">Nenhum módulo publicado.</td></tr>';
+
+  tbM.querySelectorAll('[data-eco-mod]').forEach((b) => {
+    b.onclick = async () => {
+      const modId = b.dataset.ecoMod;
+      const prox = b.dataset.ecoAtual !== '1';
+      try {
+        await api('/api/admin/modulos/' + encodeURIComponent(modId) + '/modo-economico', {
+          method: 'POST', body: JSON.stringify({ modo_economico: prox }),
+        });
+        await carregarResumo();
+      } catch (err) { alert(err.message); }
+    };
+  });
 
   tbM.querySelectorAll('[data-arq-mod]').forEach((b) => {
     b.onclick = async () => {
@@ -667,6 +701,9 @@ $('#revMod').onchange = carregarRevisao;
 $('#revTurma').onchange = carregarRevisao;
 
 let revItensCache = [];
+let revElegiveisIds = [];
+let revPage = 1;
+let revTotalPages = 1;
 let revCodigoSelecionado = '';
 let revPararLote = false;
 
@@ -727,11 +764,14 @@ async function executarLoteReprocessamentoIA(itensAlvo, rotuloOrigem) {
 $('#btnPararLoteIA').onclick = () => { revPararLote = true; };
 
 $('#btnReprocessarTodas').onclick = () => {
-  const elegiveis = revItensCache.filter(elegivelReprocessarIA);
-  if (!elegiveis.length) return;
-  if (!confirm('Reprocessar ' + elegiveis.length + ' tentativa(s) pendente(s)/com falha individualmente via IA?')) return;
-  executarLoteReprocessamentoIA(elegiveis, 'Lote geral');
+  if (!revElegiveisIds.length) return;
+  if (!confirm('Reprocessar ' + revElegiveisIds.length + ' tentativa(s) elegível(eis) do filtro (todas as páginas) individualmente via IA?')) return;
+  const alvos = revElegiveisIds.map((id) => ({ tentativa_id: id, ordem: '?', codigo_ref: id.slice(0, 8) }));
+  executarLoteReprocessamentoIA(alvos, 'Lote geral');
 };
+
+$('#btnRevPrev').onclick = () => { if (revPage > 1) { revPage--; carregarRevisao(); } };
+$('#btnRevNext').onclick = () => { if (revPage < revTotalPages) { revPage++; carregarRevisao(); } };
 
 $('#btnValidarTodas').onclick = async () => {
   if (!confirm('Confirmar validação em lote de todas as contestações e exceções pendentes que já possuem nota válida?')) return;
@@ -822,8 +862,11 @@ function renderDetalhesEstudante(codigoKey) {
           </div>\`;
         }).join('')}
       </div>
-      <label class="muted">Observação do docente (opcional)<br>
-        <input type="text" data-obs style="width:100%;margin-top:3px" maxlength="400" value="\${esc(it.niveis_validados?.observacao || '')}" placeholder="Ex.: Ajustado critério de dados após conferir cálculo citado.">
+      <label class="muted">Resposta do docente ao estudante (\${it.contestacao ? 'obrigatória para contestação' : 'opcional'})<br>
+        <input type="text" data-resp-doc style="width:100%;margin-top:3px" maxlength="1000" value="\${esc(it.resposta_docente || '')}" placeholder="Ex.: Revisado conforme o critério de dados do caso.">
+      </label>
+      <label class="muted" style="display:block;margin-top:6px">Observação interna (opcional)<br>
+        <input type="text" data-obs style="width:100%;margin-top:3px" maxlength="400" value="\${esc(it.niveis_validados?.observacao || '')}" placeholder="Ex.: Nota interna de auditoria.">
       </label>
       <div class="row" style="margin-top:10px">
         <span class="muted" data-rev-msg></span>
@@ -878,8 +921,9 @@ function renderDetalhesEstudante(codigoKey) {
         btnAprovar.disabled = true; btnSalvar.disabled = true;
         try {
           const obs = card.querySelector('[data-obs]').value.trim();
+          const resposta_docente = card.querySelector('[data-resp-doc]').value.trim();
           const r = await api('/api/admin/avaliacoes/' + encodeURIComponent(tid) + '/validar', {
-            method: 'POST', body: JSON.stringify({ aprovar_sugestao: true, observacao: obs }),
+            method: 'POST', body: JSON.stringify({ aprovar_sugestao: true, observacao: obs, resposta_docente }),
           });
           msgEl.textContent = 'Aprovada! Nota final: ' + r.nota.toFixed(1);
           msgEl.className = 'msg-ok';
@@ -897,8 +941,9 @@ function renderDetalhesEstudante(codigoKey) {
         const niveis = {};
         CRITERIOS.forEach((c) => { niveis[c.chave] = Number(card.querySelector('[data-niv="' + c.chave + '"]').value); });
         const obs = card.querySelector('[data-obs]').value.trim();
+        const resposta_docente = card.querySelector('[data-resp-doc]').value.trim();
         const r = await api('/api/admin/avaliacoes/' + encodeURIComponent(tid) + '/validar', {
-          method: 'POST', body: JSON.stringify({ niveis, observacao: obs }),
+          method: 'POST', body: JSON.stringify({ niveis, observacao: obs, resposta_docente }),
         });
         msgEl.textContent = 'Salvo! Nota final: ' + r.nota.toFixed(1);
         msgEl.className = 'msg-ok';
@@ -914,16 +959,26 @@ function renderDetalhesEstudante(codigoKey) {
 async function carregarRevisao() {
   const tbody = $('#tblRevEstudantes tbody');
   const btnTodas = $('#btnReprocessarTodas');
+  const btnVal = $('#btnValidarTodas');
   tbody.innerHTML = '<tr><td colspan="7" class="muted">Carregando estudantes…</td></tr>';
-  const q = new URLSearchParams({ filtro: $('#revFiltro').value });
+  const q = new URLSearchParams({ filtro: $('#revFiltro').value, page: String(revPage), pageSize: '50' });
   if ($('#revMod').value) q.set('modulo_id', $('#revMod').value);
   if ($('#revTurma').value) q.set('turma', $('#revTurma').value);
   try {
     const d = await api('/api/admin/excecoes?' + q.toString());
     revItensCache = d.itens || [];
-    const totalElegiveis = revItensCache.filter(elegivelReprocessarIA).length;
+    revElegiveisIds = Array.isArray(d.elegiveis_reprocessar_ids) ? d.elegiveis_reprocessar_ids : revItensCache.filter(elegivelReprocessarIA).map((x) => x.tentativa_id);
+    revPage = d.page || 1;
+    revTotalPages = d.totalPages || 1;
+    $('#revPageInfo').textContent = 'Página ' + revPage + ' / ' + revTotalPages + ' (' + (d.total ?? 0) + ' alunos)';
+    $('#btnRevPrev').disabled = revPage <= 1;
+    $('#btnRevNext').disabled = revPage >= revTotalPages;
+    const totalElegiveis = d.elegiveis_reprocessar_total ?? revElegiveisIds.length;
     btnTodas.textContent = 'Reprocessar pendentes com IA (' + totalElegiveis + ')';
     btnTodas.disabled = totalElegiveis === 0;
+    const qtdValTodas = d.elegiveis_validar_todas ?? 0;
+    btnVal.textContent = 'Validar exceções técnicas (' + qtdValTodas + ')';
+    btnVal.disabled = qtdValTodas === 0;
 
     if (!revItensCache.length) {
       tbody.innerHTML = '<tr><td colspan="7" class="muted">Nenhuma tentativa encontrada neste filtro.</td></tr>';
@@ -961,7 +1016,9 @@ async function carregarRevisao() {
         : (g.pendentes > 0 ? '<span class="badge warn">Pendente</span>' : '<span class="badge ok">Validada</span>');
       const acaoIA = g.elegiveisIA.length
         ? '<button type="button" class="sec" data-rep-cod="' + esc(g.codigo) + '" style="padding:4px 9px;font-size:.82rem">Reprocessar IA (' + g.elegiveisIA.length + ')</button>'
-        : '<span class="muted">—</span>';
+        : '';
+      const acaoEdit = '<button type="button" class="sec" data-edit-cod="' + esc(g.codigo) + '" data-edit-nome="' + esc(g.nome_aluno) + '" data-edit-email="' + esc(g.email_aluno) + '" style="padding:4px 8px;font-size:.8rem;margin-left:4px">Editar</button>';
+      const acaoDel = '<button type="button" class="danger" data-del-cod="' + esc(g.codigo) + '" style="padding:4px 8px;font-size:.8rem;margin-left:4px">Excluir</button>';
       return \`<tr>
         <td><button type="button" class="sec" data-sel-cod="\${esc(g.codigo)}" style="padding:5px 10px;font-size:.84rem"><span class="mono">\${esc(g.codigo)}</span></button></td>
         <td>\${esc(ident)}</td>
@@ -969,9 +1026,37 @@ async function carregarRevisao() {
         <td>\${g.excecoes}</td>
         <td>\${g.contestacoes}</td>
         <td>\${statusBadge}</td>
-        <td>\${acaoIA}</td>
+        <td>\${acaoIA}\${acaoEdit}\${acaoDel}</td>
       </tr>\`;
     }).join('');
+
+    tbody.querySelectorAll('[data-edit-cod]').forEach((b) => {
+      b.onclick = async () => {
+        const cod = b.dataset.editCod;
+        const nome = prompt('Novo nome do estudante (' + cod + '):', b.dataset.editNome || '');
+        if (nome === null) return;
+        const email = prompt('Novo e-mail do estudante (' + cod + '):', b.dataset.editEmail || '');
+        if (email === null) return;
+        try {
+          await api('/api/admin/alunos/' + encodeURIComponent(cod), {
+            method: 'PATCH', body: JSON.stringify({ nome_aluno: nome, email_aluno: email }),
+          });
+          await carregarRevisao();
+        } catch (err) { alert(err.message); }
+      };
+    });
+
+    tbody.querySelectorAll('[data-del-cod]').forEach((b) => {
+      b.onclick = async () => {
+        const cod = b.dataset.delCod;
+        if (!confirm('Excluir definitivamente o estudante ' + cod + ' e TODAS as suas respostas, avaliações e amostras de calibração? (LGPD art. 18 — ação irreversível)')) return;
+        try {
+          await api('/api/admin/alunos/' + encodeURIComponent(cod), { method: 'DELETE' });
+          await carregarResumo();
+          await carregarRevisao();
+        } catch (err) { alert(err.message); }
+      };
+    });
 
     tbody.querySelectorAll('[data-sel-cod]').forEach((b) => {
       b.onclick = () => {

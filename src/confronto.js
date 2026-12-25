@@ -1,4 +1,10 @@
+// Confronto socrático com controle de cota por usage real (preços oficiais Workers AI).
+// @cf/google/gemma-4-26b-a4b-it: $0.10/1M input tokens, $0.30/1M output tokens.
+// Conversão plataforma Workers AI: $0.011 / 1.000 neurons.
 const NEURONS_PADRAO = 18;
+const NEURONS_POR_TOKEN_INPUT = (0.10 / 1_000_000) / (0.011 / 1000);
+const NEURONS_POR_TOKEN_OUTPUT = (0.30 / 1_000_000) / (0.011 / 1000);
+const LIMIAR_RESERVA_PCT = 0.85;
 
 function hojeUtc() {
   return new Date().toISOString().slice(0, 10);
@@ -7,6 +13,30 @@ function hojeUtc() {
 function sanitizarTag(texto, tag) {
   const re = new RegExp(`</?\\s*${tag}[^>]*>`, 'gi');
   return String(texto ?? '').replace(re, '[tag_removida]');
+}
+
+export function calcularNeuronsDeUsage(usage, fallbackNeurons = NEURONS_PADRAO) {
+  const inp = Number(usage?.prompt_tokens ?? usage?.input_tokens ?? 0);
+  const out = Number(usage?.completion_tokens ?? usage?.output_tokens ?? 0);
+  if (inp <= 0 && out <= 0) {
+    return { neurons: Number(fallbackNeurons), tokens_entrada: 0, tokens_saida: 0 };
+  }
+  const neurons = Math.max(1, Math.round(inp * NEURONS_POR_TOKEN_INPUT + out * NEURONS_POR_TOKEN_OUTPUT));
+  return { neurons, tokens_entrada: inp, tokens_saida: out };
+}
+
+export async function registrarUsoIA(db, dia, usage, fallbackNeurons = NEURONS_PADRAO) {
+  const c = calcularNeuronsDeUsage(usage, fallbackNeurons);
+  await db.prepare(
+    `INSERT INTO uso_diario_ia (dia, chamadas, neurons_estimados, tokens_entrada, tokens_saida)
+     VALUES (?, 1, ?, ?, ?)
+     ON CONFLICT(dia) DO UPDATE SET
+       chamadas = chamadas + 1,
+       neurons_estimados = neurons_estimados + excluded.neurons_estimados,
+       tokens_entrada = tokens_entrada + excluded.tokens_entrada,
+       tokens_saida = tokens_saida + excluded.tokens_saida`
+  ).bind(dia, c.neurons, c.tokens_entrada, c.tokens_saida).run();
+  return c;
 }
 
 export function detectaVazamentoGabarito(texto) {
@@ -19,7 +49,7 @@ export function montarPromptConfronto() {
   return [
     'Você é um tutor socrático de Administração de Empresas.',
     'IDIOMA OBRIGATÓRIO: Responda EXCLUSIVAMENTE em português do Brasil (pt-BR). NUNCA responda em inglês ou em outro idioma.',
-    'Tarefa: formular UMA pergunta curta de confronto (máximo 2 frases em português) citando um ponto específico da justificativa do estudante e questionando se outra alternativa não atenderia melhor o caso.',
+    'Tarefa: formular UMA pergunta de confronto (2 a 3 frases, máximo 450 caracteres em português) citando um ponto específico da justificativa do estudante e questionando se outra alternativa não atenderia melhor o caso.',
     'REGRAS ANTI-VAZAMENTO (ESTRITAS):',
     '- NUNCA revele, insinue ou sugira qual alternativa (A, B, C ou D) é a correta.',
     '- NUNCA confirme nem negue se a escolha inicial do estudante está certa ou errada (não diga "você acertou", "você errou" ou equivalentes).',
@@ -27,7 +57,10 @@ export function montarPromptConfronto() {
   ].join(' ');
 }
 
-export async function gerarConfronto(env, { enunciado, alternativaTexto, alternativaLetra, outrasAlternativas, justificativa, confrontoReserva }) {
+export async function gerarConfronto(env, { enunciado, alternativaTexto, alternativaLetra, outrasAlternativas, justificativa, confrontoReserva, modoEconomico = false }) {
+  if (modoEconomico) {
+    return { texto: confrontoReserva, origem: 'reserva', motivo: 'modo_economico' };
+  }
   const limite = Number(env.LIMITE_CONFRONTO_NEURONS || 6500);
   const custo = Number(env.NEURONS_POR_CONFRONTO || NEURONS_PADRAO);
   if (!env.AI || !env.MODELO_IA) {
@@ -36,12 +69,12 @@ export async function gerarConfronto(env, { enunciado, alternativaTexto, alterna
 
   const dia = hojeUtc();
   const uso = await env.DB.prepare('SELECT neurons_estimados FROM uso_diario_ia WHERE dia = ?').bind(dia).first();
-  if ((uso?.neurons_estimados ?? 0) + custo > limite) {
-    return { texto: confrontoReserva, origem: 'reserva' };
+  // Aos 85% do limite diário, o confronto passa automaticamente às perguntas de reserva.
+  if ((uso?.neurons_estimados ?? 0) >= Math.floor(limite * LIMIAR_RESERVA_PCT)) {
+    return { texto: confrontoReserva, origem: 'reserva', motivo: 'limiar_85_pct' };
   }
 
   const sistema = montarPromptConfronto();
-
   const justSegura = sanitizarTag(justificativa, 'justificativa_estudante');
   const usuario = [
     `Caso: ${enunciado}`,
@@ -51,17 +84,29 @@ export async function gerarConfronto(env, { enunciado, alternativaTexto, alterna
   ].join('\n');
 
   try {
-    const res = await env.AI.run(env.MODELO_IA, {
+    const payloadBase = {
       messages: [
         { role: 'system', content: sistema },
         { role: 'user', content: usuario },
       ],
       temperature: 0.2,
-      max_tokens: 140,
-    });
+      max_tokens: 700,
+    };
+    let res;
+    try {
+      res = await env.AI.run(env.MODELO_IA, {
+        ...payloadBase,
+        chat_template_kwargs: { enable_thinking: false },
+      });
+    } catch {
+      res = await env.AI.run(env.MODELO_IA, payloadBase);
+    }
+
+    // Registra usage em TODA chamada (mesmo se a resposta for descartada depois).
+    await registrarUsoIA(env.DB, dia, res?.usage, custo);
 
     const gerado = String(res?.response ?? res?.choices?.[0]?.message?.content ?? '').trim();
-    if (!gerado || gerado.length < 15 || gerado.length > 500) {
+    if (!gerado || gerado.length < 15 || gerado.length > 450) {
       return { texto: confrontoReserva, origem: 'reserva' };
     }
     const pareceIngles = /\b(the|would|could|should|however|although|alternative|option|student|justify|because|instead|better|question)\b/i.test(gerado)
@@ -69,11 +114,6 @@ export async function gerarConfronto(env, { enunciado, alternativaTexto, alterna
     if (pareceIngles || detectaVazamentoGabarito(gerado)) {
       return { texto: confrontoReserva, origem: 'reserva' };
     }
-
-    await env.DB.prepare(
-      `INSERT INTO uso_diario_ia (dia, chamadas, neurons_estimados) VALUES (?, 1, ?)
-       ON CONFLICT(dia) DO UPDATE SET chamadas = chamadas + 1, neurons_estimados = neurons_estimados + excluded.neurons_estimados`
-    ).bind(dia, custo).run();
 
     return { texto: gerado, origem: 'ia' };
   } catch (e) {
