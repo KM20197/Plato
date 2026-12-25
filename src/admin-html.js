@@ -585,9 +585,24 @@ function renderResumo(d) {
         <td>\${m.sessoes_iniciadas}</td>
         <td>\${m.sessoes_concluidas}</td>
         <td>\${m.media_nota !== null && m.media_nota !== undefined ? Number(m.media_nota).toFixed(1) : '—'}</td>
-        <td><button type="button" class="sec" data-qr-mod="\${esc(m.id)}" data-qr-tit="\${esc(m.titulo)}" style="padding:5px 9px;font-size:.82rem">QR Code</button></td>
+        <td><button type="button" class="sec" data-qr-mod="\${esc(m.id)}" data-qr-tit="\${esc(m.titulo)}" style="padding:5px 9px;font-size:.82rem">QR Code</button>
+          <button type="button" class="sec" data-arq-mod="\${esc(m.id)}" data-arq-atual="\${m.arquivado ? '1' : '0'}" style="padding:5px 9px;font-size:.82rem;margin-left:4px">\${m.arquivado ? 'Desarquivar' : 'Arquivar'}</button></td>
       </tr>\`).join('')
     : '<tr><td colspan="7" class="muted">Nenhum módulo publicado.</td></tr>';
+
+  tbM.querySelectorAll('[data-arq-mod]').forEach((b) => {
+    b.onclick = async () => {
+      const modId = b.dataset.arqMod;
+      const prox = b.dataset.arqAtual !== '1';
+      if (!confirm((prox ? 'Arquivar' : 'Desarquivar') + ' o módulo ' + modId + '? (Nenhum dado será apagado.)')) return;
+      try {
+        await api('/api/admin/modulos/' + encodeURIComponent(modId) + '/arquivar', {
+          method: 'POST', body: JSON.stringify({ arquivado: prox }),
+        });
+        await carregarResumo();
+      } catch (err) { alert(err.message); }
+    };
+  });
 
   tbM.querySelectorAll('[data-prazo-mod]').forEach((b) => {
     b.onclick = async () => {

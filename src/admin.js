@@ -182,7 +182,7 @@ export async function obterResumoPainel(env, url) {
   const { maxTurma, maxSemestre } = obterLimitesTurma(env);
 
   const { results: modulos } = await db.prepare(
-    `SELECT m.id, m.versao, m.titulo, m.abre_em, m.fecha_em, m.duracao_min, m.publicado_em,
+    `SELECT m.id, m.versao, m.titulo, m.abre_em, m.fecha_em, m.duracao_min, m.arquivado, m.publicado_em,
             (SELECT COUNT(*) FROM questoes q WHERE q.modulo_id = m.id AND q.versao = m.versao) AS total_questoes,
             (SELECT COUNT(*) FROM sessoes_modulo s WHERE s.modulo_id = m.id AND s.versao = m.versao) AS sessoes_iniciadas,
             (SELECT COUNT(*) FROM sessoes_modulo s WHERE s.modulo_id = m.id AND s.versao = m.versao AND s.concluido_em IS NOT NULL) AS sessoes_concluidas,
@@ -589,6 +589,16 @@ export async function validarTodasContestacoes(db) {
   });
 }
 
+export async function arquivarModulo(request, db, moduloId) {
+  let b = {};
+  try { b = await request.json(); } catch { /* opcional */ }
+  const arquivar = b?.arquivado === undefined ? 1 : (b.arquivado ? 1 : 0);
+  const m = await db.prepare('SELECT id, versao FROM modulos WHERE id = ? AND ativo = 1').bind(moduloId).first();
+  if (!m) return resposta(404, { erro: 'Módulo ativo não encontrado.' });
+  await db.prepare('UPDATE modulos SET arquivado = ? WHERE id = ? AND versao = ?').bind(arquivar, m.id, m.versao).run();
+  return resposta(200, { ok: true, modulo_id: m.id, versao: m.versao, arquivado: Boolean(arquivar) });
+}
+
 export async function definirPrazoModulo(request, db, moduloId) {
   let b;
   try { b = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
@@ -607,7 +617,7 @@ export async function definirPrazoModulo(request, db, moduloId) {
 }
 
 async function montarDadosNotasModulo(db, moduloId, turmaFiltro) {
-  const m = await db.prepare('SELECT id, versao, titulo, abre_em, fecha_em FROM modulos WHERE id = ? AND ativo = 1').bind(moduloId).first();
+  const m = await db.prepare('SELECT id, versao, titulo, abre_em, fecha_em, duracao_min, arquivado FROM modulos WHERE id = ? AND ativo = 1').bind(moduloId).first();
   if (!m) return null;
 
   const { n: totalQuestoes } = await db.prepare('SELECT COUNT(*) AS n FROM questoes WHERE modulo_id = ? AND versao = ?').bind(m.id, m.versao).first();
@@ -640,13 +650,14 @@ async function montarDadosNotasModulo(db, moduloId, turmaFiltro) {
   for (const t of tents) {
     if (!porAluno.has(t.codigo_hash)) {
       porAluno.set(t.codigo_hash, {
-        respondidas: 0, avaliadas: 0, excecoes: 0,
+        respondidas: 0, avaliadas: 0, pendentes: 0, excecoes: 0,
         acerto_direto: 0, aprendizagem_mediada: 0, recuo_sob_pressao: 0,
         soma_nota: 0,
       });
     }
     const a = porAluno.get(t.codigo_hash);
     if (t.situacao !== 'confronto') a.respondidas++;
+    if (t.situacao === 'pendente') a.pendentes++;
     if (t.flag_revisao === 1 || t.situacao === 'sugerida') a.excecoes++;
     if (t.nota !== null && t.nota !== undefined && ['publicada', 'validada'].includes(t.situacao)) {
       a.avaliadas++;
@@ -662,20 +673,38 @@ async function montarDadosNotasModulo(db, moduloId, turmaFiltro) {
   }
 
   const totalQ = Number(totalQuestoes || 5);
+  const agora = Date.now();
+  const moduloEncerrado = Boolean(m.fecha_em && agora >= Date.parse(m.fecha_em));
   const linhas = alunos.map((al) => {
     const st = porAluno.get(al.hash) || {
-      respondidas: 0, avaliadas: 0, excecoes: 0,
+      respondidas: 0, avaliadas: 0, pendentes: 0, excecoes: 0,
       acerto_direto: 0, aprendizagem_mediada: 0, recuo_sob_pressao: 0, soma_nota: 0,
     };
+    const tempoIndEsgotado = Boolean(al.iniciado_em && agora > Math.min(
+      Date.parse(al.iniciado_em) + Number(m.duracao_min || 50) * 60 * 1000,
+      m.fecha_em ? Date.parse(m.fecha_em) : Infinity
+    ));
+    const prazoFechadoParaAluno = moduloEncerrado || tempoIndEsgotado;
+
     let status = 'nao_iniciado';
-    if (al.concluido_em) {
-      if (st.excecoes > 0) status = 'em_revisao';
-      else if (st.avaliadas >= totalQ) status = 'avaliado';
-      else status = 'concluido_aguardando_ia';
+    let notaModulo = null;
+    if (st.excecoes > 0) {
+      status = 'em_revisao';
+    } else if (st.pendentes > 0) {
+      // Resposta entregue e ainda não corrigida NUNCA vale 0: módulo fica "em_avaliacao"
+      status = 'em_avaliacao';
+    } else if (al.concluido_em && st.avaliadas >= totalQ) {
+      status = 'avaliado';
+      notaModulo = arredondar1(st.soma_nota / totalQ);
+    } else if (prazoFechadoParaAluno) {
+      // Questões sem réplica enviada (incl. confronto ou módulo não entregue) valem 0 após encerramento
+      status = st.respondidas === 0 && !al.iniciado_em ? 'nao_entregue' : 'avaliado';
+      notaModulo = arredondar1(st.soma_nota / totalQ);
+    } else if (al.concluido_em) {
+      status = 'em_avaliacao';
     } else if (al.iniciado_em) {
       status = 'em_andamento';
     }
-    const notaModulo = st.avaliadas >= totalQ ? arredondar1(st.soma_nota / totalQ) : null;
     const notaParcial = st.avaliadas > 0 && st.avaliadas < totalQ ? arredondar1(st.soma_nota / st.avaliadas) : null;
     return {
       turma: al.turma,
@@ -754,8 +783,8 @@ export async function exportarNotasCsv(db, url) {
   if (formato === 'classroom') {
     if (!moduloId) {
       const { results: modulos } = await db.prepare(
-        'SELECT id, titulo FROM modulos WHERE ativo = 1 ORDER BY publicado_em ASC'
-      ).all();
+        'SELECT id, titulo, fecha_em FROM modulos WHERE ativo = 1 AND arquivado = 0 AND fecha_em IS NOT NULL AND fecha_em <= ? ORDER BY publicado_em ASC'
+      ).bind(new Date().toISOString()).all();
       const whereCod = turmaFiltro ? 'WHERE turma = ?' : '';
       const bindsCod = turmaFiltro ? [turmaFiltro] : [];
       const { results: alunos } = await db.prepare(
@@ -778,11 +807,12 @@ export async function exportarNotasCsv(db, url) {
       }
       const cab = ['Nome', 'E-mail', 'Código', 'Turma', 'Nota do Módulo', 'Status'];
       const rows = [...mapa.values()].map((reg) => {
-        const media = reg.notas.length ? arredondar1(reg.notas.reduce((a, b) => a + b, 0) / reg.notas.length) : null;
+        const consolidado = modulos.length > 0 && reg.notas.length === modulos.length;
+        const media = consolidado ? arredondar1(reg.notas.reduce((a, b) => a + b, 0) / modulos.length) : null;
         return [
           reg.nome_aluno, reg.email_aluno, reg.codigo, reg.turma,
           fmtNum(aplicarEscala(media)),
-          media !== null ? 'consolidado' : 'pendente',
+          consolidado ? 'consolidado' : 'pendente',
         ];
       });
       const csv = gerarCsv(cab, rows, sep);

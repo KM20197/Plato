@@ -4,6 +4,7 @@ import { gerarConfronto } from './confronto.js';
 import { CRITERIOS_RUBRICA, processarFila, avaliarUmaTentativa, reprocessarTentativaComIA } from './avaliador.js';
 import {
   apagarRespostas,
+  arquivarModulo,
   cadastrarCodigos,
   definirPrazoModulo,
   exportarNotasCsv,
@@ -222,7 +223,9 @@ export default {
         const resumo = await processarFila(env, { limiteLote });
         return resposta(200, resumo);
       }
-  const mPrazo = /^\/api\/admin\/modulos\/([a-z0-9-]+)\/prazo$/.exec(path);
+      const mArq = /^\/api\/admin\/modulos\/([a-z0-9-]+)\/arquivar$/.exec(path);
+      if (mArq && method === 'POST') return await arquivarModulo(request, env.DB, mArq[1]);
+      const mPrazo = /^\/api\/admin\/modulos\/([a-z0-9-]+)\/prazo$/.exec(path);
       if (mPrazo && method === 'POST') return await definirPrazoModulo(request, env.DB, mPrazo[1]);
       const mVal = /^\/api\/admin\/avaliacoes\/([a-zA-Z0-9_-]+)\/validar$/.exec(path);
       if (mVal && method === 'POST') return await validarTentativaDocente(request, env.DB, mVal[1]);
@@ -391,7 +394,7 @@ async function listarModulos(db, sessao) {
               WHERE q.modulo_id = m.id AND q.versao = m.versao AND t.codigo_hash = ? AND t.situacao != 'confronto') AS respondidas
      FROM modulos m
      LEFT JOIN sessoes_modulo s ON s.modulo_id = m.id AND s.versao = m.versao AND s.codigo_hash = ?
-     WHERE m.ativo = 1
+     WHERE m.ativo = 1 AND m.arquivado = 0
      ORDER BY m.publicado_em DESC`
   ).bind(sessao.hash, sessao.hash).all();
 
