@@ -8,7 +8,7 @@ import {
   validarAvaliacaoJson,
   verificarTrechoNoTexto,
 } from './src/avaliador.js';
-import { detectaVazamentoGabarito, montarPromptConfronto } from './src/confronto.js';
+import { detectaVazamentoGabarito, montarPromptConfronto, calcularNeuronsDeUsage } from './src/confronto.js';
 
 let falhas = 0;
 async function caso(nome, fn) {
@@ -258,6 +258,18 @@ await caso('prompt inclui letras visuais e não extrai nota de reasoning_content
   };
   const r = await avaliarTentativaComIA(envReasoning, itemBase, { usoAtual: 0 });
   assert.equal(r.status, 'erro_json');
+});
+
+// 17. Prompt B Item 4: conversão de usage para neurons + Gemini bloqueado sem GEMINI_PLANO_PAGO=true
+await caso('converte usage em neurons pelos preços do gemma-4-26b-a4b-it e bloqueia Gemini gratuito', async () => {
+  const c = calcularNeuronsDeUsage({ prompt_tokens: 1000, completion_tokens: 500 });
+  assert.ok(c.neurons > 0);
+  assert.equal(c.tokens_entrada, 1000);
+  assert.equal(c.tokens_saida, 500);
+  const envGem = { GEMINI_API_KEY: 'chave-teste', GEMINI_MODEL: 'gemini-flash', GEMINI_PLANO_PAGO: 'false' };
+  const r = await avaliarTentativaComIA(envGem, itemBase, { usoAtual: 0 });
+  assert.equal(r.status, 'adiado');
+  assert.equal(r.motivo, 'ia_nao_configurada');
 });
 
 console.log('falhas (teste-avaliador):', falhas);

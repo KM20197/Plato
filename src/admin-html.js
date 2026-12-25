@@ -142,7 +142,7 @@ export const ADMIN_HTML = `<!doctype html>
 
       <div class="card">
         <h3 style="margin-top:0">Módulos ativos</h3>
-        <div class="scroll-x"><table id="tblModulos"><thead><tr><th>ID</th><th>Título</th><th>Prazo</th><th>Iniciadas</th><th>Concluídas</th><th>Média</th><th>QR Code</th></tr></thead><tbody></tbody></table></div>
+        <div class="scroll-x"><table id="tblModulos"><thead><tr><th>ID</th><th>Título</th><th>Prazo</th><th>Iniciadas</th><th>Concluídas</th><th>Média</th><th>IA × Reserva</th><th>Ações</th></tr></thead><tbody></tbody></table></div>
       </div>
     </div>
 
@@ -592,10 +592,25 @@ function renderResumo(d) {
         <td>\${m.sessoes_iniciadas}</td>
         <td>\${m.sessoes_concluidas}</td>
         <td>\${m.media_nota !== null && m.media_nota !== undefined ? Number(m.media_nota).toFixed(1) : '—'}</td>
+        <td>\${m.confrontos_ia ?? 0} / \${m.confrontos_reserva ?? 0}\${m.modo_economico ? ' <span class="badge warn">Econ.</span>' : ''}</td>
         <td><button type="button" class="sec" data-qr-mod="\${esc(m.id)}" data-qr-tit="\${esc(m.titulo)}" style="padding:5px 9px;font-size:.82rem">QR Code</button>
+          <button type="button" class="sec" data-eco-mod="\${esc(m.id)}" data-eco-atual="\${m.modo_economico ? '1' : '0'}" style="padding:5px 9px;font-size:.82rem;margin-left:4px">\${m.modo_economico ? 'Desativar Econ.' : 'Modo Econ.'}</button>
           <button type="button" class="sec" data-arq-mod="\${esc(m.id)}" data-arq-atual="\${m.arquivado ? '1' : '0'}" style="padding:5px 9px;font-size:.82rem;margin-left:4px">\${m.arquivado ? 'Desarquivar' : 'Arquivar'}</button></td>
       </tr>\`).join('')
-    : '<tr><td colspan="7" class="muted">Nenhum módulo publicado.</td></tr>';
+    : '<tr><td colspan="8" class="muted">Nenhum módulo publicado.</td></tr>';
+
+  tbM.querySelectorAll('[data-eco-mod]').forEach((b) => {
+    b.onclick = async () => {
+      const modId = b.dataset.ecoMod;
+      const prox = b.dataset.ecoAtual !== '1';
+      try {
+        await api('/api/admin/modulos/' + encodeURIComponent(modId) + '/modo-economico', {
+          method: 'POST', body: JSON.stringify({ modo_economico: prox }),
+        });
+        await carregarResumo();
+      } catch (err) { alert(err.message); }
+    };
+  });
 
   tbM.querySelectorAll('[data-arq-mod]').forEach((b) => {
     b.onclick = async () => {

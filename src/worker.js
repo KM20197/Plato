@@ -3,6 +3,7 @@ import { ADMIN_HTML } from './admin-html.js';
 import { gerarConfronto } from './confronto.js';
 import { CRITERIOS_RUBRICA, processarFila, avaliarUmaTentativa, reprocessarTentativaComIA } from './avaliador.js';
 import {
+  alternarModoEconomico,
   apagarRespostas,
   arquivarModulo,
   cadastrarCodigos,
@@ -261,6 +262,8 @@ export default {
       if (mRegTurma && method === 'POST') return await regenerarCodigosTurma(request, env.DB, decodeURIComponent(mRegTurma[1]));
       const mEditAl = /^\/api\/admin\/alunos\/(EST-[A-F0-9]{8})$/i.exec(path);
       if (mEditAl && (method === 'PATCH' || method === 'POST')) return await editarAluno(request, env.DB, mEditAl[1].toUpperCase());
+      const mEco = /^\/api\/admin\/modulos\/([a-z0-9-]+)\/modo-economico$/.exec(path);
+      if (mEco && method === 'POST') return await alternarModoEconomico(request, env.DB, mEco[1]);
       const mArq = /^\/api\/admin\/modulos\/([a-z0-9-]+)\/arquivar$/.exec(path);
       if (mArq && method === 'POST') return await arquivarModulo(request, env.DB, mArq[1]);
       const mPrazo = /^\/api\/admin\/modulos\/([a-z0-9-]+)\/prazo$/.exec(path);
@@ -595,7 +598,7 @@ async function registrarEscolhaInicial(request, env, sessao) {
   }
 
   const q = await db.prepare(
-    `SELECT q.id, q.modulo_id, q.versao, q.enunciado, m.duracao_min, m.fecha_em, s.iniciado_em, s.concluido_em
+    `SELECT q.id, q.modulo_id, q.versao, q.enunciado, m.duracao_min, m.fecha_em, m.modo_economico, s.iniciado_em, s.concluido_em
      FROM questoes q
      JOIN modulos m ON m.id = q.modulo_id AND m.versao = q.versao AND m.ativo = 1
      JOIN sessoes_modulo s ON s.modulo_id = m.id AND s.versao = m.versao AND s.codigo_hash = ?
@@ -663,6 +666,7 @@ async function registrarEscolhaInicial(request, env, sessao) {
       outrasAlternativas: outras.map((o) => ({ letra: LETRAS[ordem.indexOf(o.letra)], texto: o.texto })),
       justificativa: just,
       confrontoReserva: escolhida.confronto,
+      modoEconomico: Boolean(q.modo_economico),
     });
   } catch {
     conf = { texto: escolhida.confronto, origem: 'reserva' };

@@ -383,10 +383,12 @@ export async function obterResumoPainel(env, url) {
   const { maxTurma, maxSemestre } = obterLimitesTurma(env);
 
   const { results: modulos } = await db.prepare(
-    `SELECT m.id, m.versao, m.titulo, m.abre_em, m.fecha_em, m.duracao_min, m.arquivado, m.publicado_em,
+    `SELECT m.id, m.versao, m.titulo, m.abre_em, m.fecha_em, m.duracao_min, m.arquivado, m.modo_economico, m.publicado_em,
             (SELECT COUNT(*) FROM questoes q WHERE q.modulo_id = m.id AND q.versao = m.versao) AS total_questoes,
             (SELECT COUNT(*) FROM sessoes_modulo s WHERE s.modulo_id = m.id AND s.versao = m.versao) AS sessoes_iniciadas,
             (SELECT COUNT(*) FROM sessoes_modulo s WHERE s.modulo_id = m.id AND s.versao = m.versao AND s.concluido_em IS NOT NULL) AS sessoes_concluidas,
+            (SELECT COUNT(*) FROM tentativas t JOIN questoes q ON q.id = t.questao_id WHERE q.modulo_id = m.id AND q.versao = m.versao AND t.origem_confronto = 'ia') AS confrontos_ia,
+            (SELECT COUNT(*) FROM tentativas t JOIN questoes q ON q.id = t.questao_id WHERE q.modulo_id = m.id AND q.versao = m.versao AND t.origem_confronto = 'reserva') AS confrontos_reserva,
             (SELECT ROUND(AVG(av.nota), 1)
              FROM avaliacoes av
              JOIN tentativas t ON t.id = av.tentativa_id
@@ -856,6 +858,16 @@ export async function validarTodasContestacoes(db) {
     pendentes,
     pendentes_sem_nota: pendentes,
   });
+}
+
+export async function alternarModoEconomico(request, db, moduloId) {
+  let b = {};
+  try { b = await request.json(); } catch { /* opcional */ }
+  const ativo = b?.modo_economico ? 1 : 0;
+  const m = await db.prepare('SELECT id, versao FROM modulos WHERE id = ? AND ativo = 1').bind(moduloId).first();
+  if (!m) return resposta(404, { erro: 'Módulo ativo não encontrado.' });
+  await db.prepare('UPDATE modulos SET modo_economico = ? WHERE id = ? AND versao = ?').bind(ativo, m.id, m.versao).run();
+  return resposta(200, { ok: true, modulo_id: m.id, versao: m.versao, modo_economico: Boolean(ativo) });
 }
 
 export async function arquivarModulo(request, db, moduloId) {

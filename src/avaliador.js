@@ -1,3 +1,5 @@
+import { registrarUsoIA, calcularNeuronsDeUsage } from './confronto.js';
+
 export const CRITERIOS_RUBRICA = [
   { chave: 'conceitos', rotulo: 'Aplicação correta dos conceitos da disciplina', max_pontos: 20 },
   { chave: 'dados', rotulo: 'Uso dos dados concretos do caso', max_pontos: 15 },
@@ -329,6 +331,7 @@ async function chamarWorkersAI(env, sistema, usuario) {
     ],
     temperature: 0,
     max_tokens: 2048,
+    chat_template_kwargs: { enable_thinking: false },
   };
   let res;
   try {
@@ -343,10 +346,18 @@ async function chamarWorkersAI(env, sistema, usuario) {
         response_format: { type: 'json_object' },
       });
     } catch {
-      res = await env.AI.run(env.MODELO_IA, payloadBase);
+      const semKw = { ...payloadBase };
+      delete semKw.chat_template_kwargs;
+      res = await env.AI.run(env.MODELO_IA, semKw);
     }
   }
-  return extrairRetornoWorkersAI(res);
+  return { texto: extrairRetornoWorkersAI(res), usage: res?.usage || null };
+}
+
+function geminiPermitido(env) {
+  // Prompt B Item 4: Gemini só é usado com GEMINI_PLANO_PAGO=true (padrão desativado).
+  return String(env?.GEMINI_PLANO_PAGO ?? '').toLowerCase() === 'true'
+    && Boolean(env?.GEMINI_API_KEY && env?.GEMINI_MODEL);
 }
 
 async function chamarGeminiOpcional(env, sistema, usuario) {
@@ -429,7 +440,7 @@ export async function avaliarTentativaComIA(env, item, opcoes = {}) {
 
   const temWorkersAI = Boolean(env.AI && env.MODELO_IA);
   const podeUsarWorkersAI = temWorkersAI && (usoAtual + neuronsPorCorrecao <= limiteTotal);
-  const temGemini = Boolean(env.GEMINI_API_KEY && env.GEMINI_MODEL);
+  const temGemini = geminiPermitido(env);
 
   if (!podeUsarWorkersAI && !temGemini) {
     return {
@@ -443,10 +454,19 @@ export async function avaliarTentativaComIA(env, item, opcoes = {}) {
   let bruto = '';
   let modeloUsado = '';
   let usouWorkersAI = false;
+  let totalUsage = { neurons: 0, tokens_entrada: 0, tokens_saida: 0 };
+  const somarUsage = (u) => {
+    const c = calcularNeuronsDeUsage(u, neuronsPorCorrecao);
+    totalUsage.neurons += c.neurons;
+    totalUsage.tokens_entrada += c.tokens_entrada;
+    totalUsage.tokens_saida += c.tokens_saida;
+  };
 
   try {
     if (podeUsarWorkersAI) {
-      bruto = await chamarWorkersAI(env, sistema, usuario);
+      const rAI = await chamarWorkersAI(env, sistema, usuario);
+      bruto = rAI.texto;
+      somarUsage(rAI.usage);
       modeloUsado = env.MODELO_IA;
       usouWorkersAI = true;
     } else {
@@ -460,10 +480,10 @@ export async function avaliarTentativaComIA(env, item, opcoes = {}) {
         modeloUsado = `gemini:${env.GEMINI_MODEL}`;
         usouWorkersAI = false;
       } catch (err2) {
-        return { status: 'erro_json', erro: `Workers AI e Gemini falharam: ${err2.message}`, modelo: 'indisponivel', usouWorkersAI: false };
+        return { status: 'erro_json', erro: `Workers AI e Gemini falharam: ${err2.message}`, modelo: 'indisponivel', usouWorkersAI: false, usageTotal: totalUsage };
       }
     } else {
-      return { status: 'erro_json', erro: err.message, modelo: modeloUsado || env.MODELO_IA || 'indisponivel', usouWorkersAI: podeUsarWorkersAI };
+      return { status: 'erro_json', erro: err.message, modelo: modeloUsado || env.MODELO_IA || 'indisponivel', usouWorkersAI: podeUsarWorkersAI, usageTotal: totalUsage };
     }
   }
 
@@ -478,7 +498,9 @@ export async function avaliarTentativaComIA(env, item, opcoes = {}) {
   if (!validado.ok) {
     try {
       if (podeUsarWorkersAI) {
-        bruto = await chamarWorkersAI(env, sistema, usuario);
+        const rAI = await chamarWorkersAI(env, sistema, usuario);
+        bruto = rAI.texto;
+        somarUsage(rAI.usage);
         modeloUsado = env.MODELO_IA;
         usouWorkersAI = true;
       } else if (temGemini) {
@@ -506,7 +528,7 @@ export async function avaliarTentativaComIA(env, item, opcoes = {}) {
   if (!validado.ok) {
     const amostra = amostraSanitizada(bruto);
     const detalhe = amostra ? `${validado.erro} | amostra: ${amostra}` : validado.erro;
-    return { status: 'erro_json', erro: detalhe, modelo: modeloUsado, usouWorkersAI };
+    return { status: 'erro_json', erro: detalhe, modelo: modeloUsado, usouWorkersAI, usageTotal: totalUsage };
   }
 
   const calculo = calcularPontuacao(item.valor_final, validado.dados.criterios);
@@ -516,7 +538,8 @@ export async function avaliarTentativaComIA(env, item, opcoes = {}) {
     status: 'ok',
     modelo: modeloUsado,
     usouWorkersAI,
-    neuronsEstimados: usouWorkersAI ? neuronsPorCorrecao : 0,
+    neuronsEstimados: usouWorkersAI ? (totalUsage.neurons || neuronsPorCorrecao) : 0,
+    usageTotal: totalUsage,
     nota: calculo.nota,
     flag_revisao: motivos.length > 0 ? 1 : 0,
     motivo_flag: motivos.length > 0 ? motivos.join(', ') : null,
@@ -538,12 +561,9 @@ async function persistirResultadoIA(db, item, res, dia, neuronsPorCorrecao, maxT
   const novasTentativas = Number(item.tentativas_ia || 0) + 1;
   const forcar = Boolean(opcoes.forcar);
 
-  if (res.usouWorkersAI) {
-    const custo = res.neuronsEstimados || neuronsPorCorrecao;
-    await db.prepare(
-      `INSERT INTO uso_diario_ia (dia, chamadas, neurons_estimados) VALUES (?, 1, ?)
-       ON CONFLICT(dia) DO UPDATE SET chamadas = chamadas + 1, neurons_estimados = neurons_estimados + excluded.neurons_estimados`
-    ).bind(dia, custo).run();
+  if (res.usouWorkersAI || (res.usageTotal && res.usageTotal.neurons > 0)) {
+    const u = res.usageTotal || { neurons: res.neuronsEstimados || neuronsPorCorrecao, tokens_entrada: 0, tokens_saida: 0 };
+    await registrarUsoIA(db, dia, { prompt_tokens: u.tokens_entrada, completion_tokens: u.tokens_saida }, u.neurons || neuronsPorCorrecao);
   }
 
   if (res.status === 'erro_json') {
@@ -669,7 +689,7 @@ export async function avaliarUmaTentativa(env, tentativaId) {
   const maxTentativas = Math.max(1, Number(env.MAX_TENTATIVAS_IA || MAX_TENTATIVAS_PADRAO));
   const neuronsPorCorrecao = Number(env.NEURONS_POR_CORRECAO || NEURONS_CORRECAO_PADRAO);
   const temWorkersAI = Boolean(env.AI && env.MODELO_IA);
-  const temGemini = Boolean(env.GEMINI_API_KEY && env.GEMINI_MODEL);
+  const temGemini = geminiPermitido(env);
   if (!temWorkersAI && !temGemini) return { status: 'adiado', motivo: 'ia_nao_configurada' };
 
   const itemRaw = await db.prepare(
@@ -728,7 +748,7 @@ export async function reprocessarTentativaComIA(env, tentativaId, opcoes = {}) {
   if (itemRaw.validado_em && !forcar) return { status: 'ja_validada' };
 
   const temWorkersAI = Boolean(env.AI && env.MODELO_IA);
-  const temGemini = Boolean(env.GEMINI_API_KEY && env.GEMINI_MODEL);
+  const temGemini = geminiPermitido(env);
   if (!temWorkersAI && !temGemini) return { status: 'adiado', motivo: 'ia_nao_configurada' };
 
   // Não altera situacao nem nota antes da IA responder!
@@ -753,7 +773,7 @@ export async function processarFila(env, opcoes = {}) {
   let usoAtual = Number(usoRow?.neurons_estimados ?? 0);
 
   const temWorkersAI = Boolean(env.AI && env.MODELO_IA);
-  const temGemini = Boolean(env.GEMINI_API_KEY && env.GEMINI_MODEL);
+  const temGemini = geminiPermitido(env);
   if (!temWorkersAI && !temGemini) {
     return { processadas: 0, publicadas: 0, excecoes: 0, erros: 0, adiadas: 0, motivo: 'ia_nao_configurada' };
   }
