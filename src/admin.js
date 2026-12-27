@@ -1,4 +1,4 @@
-import { CRITERIOS_RUBRICA, calcularPontuacao } from './avaliador.js';
+import { CRITERIOS_RUBRICA, calcularPontuacao, geminiPermitido } from './avaliador.js';
 
 const resposta = (status, corpo) => Response.json(corpo, { status });
 
@@ -257,7 +257,7 @@ export function obterStatusLgpd(env, fimSemestreOverride = undefined) {
     fim_semestre: fimValido ? fimSemestreRaw : null,
     retencao_limite: retencaoLimite,
     retencao_vencida: retencaoVencida,
-    gemini_ativo: String(env?.GEMINI_PLANO_PAGO ?? '').trim() === 'true',
+    gemini_ativo: geminiPermitido(env),
     faltando,
   };
 }

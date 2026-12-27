@@ -173,7 +173,7 @@ function renderLogin() {
         </div>
         <div style="font-size:.92rem">
           <p><strong>Dados tratados:</strong> nome, e-mail, respostas, telemetria de uso e IP em forma de HMAC. O código individual de acesso é armazenado apenas como hash SHA-256.</p>
-          <p><strong>Finalidade e forma:</strong> condução de atividades acadêmicas e avaliação formativa, mediante processamento automatizado com revisão docente e direito de contestação em 7 dias após o encerramento do módulo.</p>
+          <p><strong>Finalidade e forma:</strong> condução de atividades acadêmicas e avaliação formativa. A inteligência artificial lê suas justificativas e réplicas, gera a pergunta de confronto e atribui níveis na rubrica; notas sem alerta são publicadas automaticamente sem revisão docente prévia. Você pode solicitar revisão humana a qualquer momento pela funcionalidade de contestação em até 7 dias após a liberação do módulo.</p>
           <p><strong>Controlador e contato:</strong> <span id="lgpdInfo">a definir pela instituição</span>.</p>
           <p><strong>Base legal:</strong> <span id="lgpdBaseLegal">a definir pela instituição</span>.</p>
           <p><strong>Compartilhamento e transferência internacional:</strong> infraestrutura Cloudflare (e Google Gemini apenas se ativado no plano pago), podendo envolver transferência internacional de dados conforme os termos vigentes dos provedores.</p>

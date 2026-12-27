@@ -44,10 +44,15 @@ caso('obterStatusLgpd sinaliza variáveis ausentes e calcula retenção de 12 me
     BASE_LEGAL_LGPD: 'Art. 7º, III',
     FIM_SEMESTRE: '2020-12-31T23:59:59.000Z',
     GEMINI_PLANO_PAGO: 'true',
+    GEMINI_API_KEY: 'chave-teste',
+    GEMINI_MODEL: 'gemini-flash',
   });
   assert.equal(vencido.faltando.length, 0);
   assert.equal(vencido.retencao_vencida, true);
   assert.equal(vencido.gemini_ativo, true);
+
+  const semChave = obterStatusLgpd({ GEMINI_PLANO_PAGO: 'true' });
+  assert.equal(semChave.gemini_ativo, false);
 });
 
 caso('dataIsoRealValida valida calendário real AAAA-MM-DD', () => {
@@ -94,6 +99,7 @@ caso('tela do aluno tem texto curto no checkbox, modal art. 9º e sem onclick in
   assert.ok(APP_HTML.includes('id="modalLgpd"'));
   assert.ok(APP_HTML.includes('Aviso de Privacidade (LGPD, art. 9º)'));
   assert.ok(APP_HTML.includes('não insira dados pessoais de terceiros nas justificativas'));
+  assert.ok(APP_HTML.includes('notas sem alerta são publicadas automaticamente sem revisão docente prévia'));
   assert.ok(!/<[a-z][^>]*\sonclick\s*=/i.test(APP_HTML));
   assert.ok(ADMIN_HTML.includes('id="btnLgpdBadge"'));
   assert.ok(ADMIN_HTML.includes('id="inpFimSemestre"'));

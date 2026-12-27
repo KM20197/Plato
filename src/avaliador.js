@@ -354,7 +354,7 @@ async function chamarWorkersAI(env, sistema, usuario) {
   return { texto: extrairRetornoWorkersAI(res), usage: res?.usage || null };
 }
 
-function geminiPermitido(env) {
+export function geminiPermitido(env) {
   // Prompt B Item 4: Gemini só é usado com GEMINI_PLANO_PAGO=true (padrão desativado).
   return String(env?.GEMINI_PLANO_PAGO ?? '').toLowerCase() === 'true'
     && Boolean(env?.GEMINI_API_KEY && env?.GEMINI_MODEL);
