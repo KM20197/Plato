@@ -1040,10 +1040,11 @@ async function contestarAvaliacao(request, db, sessao, tentativaId) {
 
   if (!reg || !['publicada', 'validada'].includes(reg.situacao)) return resposta(404, { erro: 'Avaliação não disponível para contestação.' });
   if (reg.contestacao) return resposta(409, { erro: 'Contestação já registrada.' });
-  if (!reg.fecha_em || Date.now() < Date.parse(reg.fecha_em)) {
-    return resposta(403, { erro: 'Contestações só são permitidas após o encerramento do prazo do módulo.' });
+  if (!reg.fecha_em || Date.now() < Date.parse(reg.fecha_em) + TOLERANCIA_REPLICA_MS) {
+    return resposta(403, { erro: 'Contestações só são permitidas após a liberação do módulo (fecha_em + 60 s).' });
   }
-  const baseDatas = [reg.fecha_em, reg.publicado_em, reg.validado_em].filter(Boolean).map((d) => Date.parse(d));
+  const liberacaoIso = new Date(Date.parse(reg.fecha_em) + TOLERANCIA_REPLICA_MS).toISOString();
+  const baseDatas = [liberacaoIso, reg.publicado_em, reg.validado_em].filter(Boolean).map((d) => Date.parse(d));
   const refMs = Math.max(...baseDatas);
   if (Date.now() - refMs > JANELA_CONTESTACAO_MS) {
     return resposta(403, { erro: 'Prazo de 7 dias para contestação encerrado.' });

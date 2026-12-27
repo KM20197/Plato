@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
-import { calcularMediasGerais, carregarMatrizNotas, csvCell, dataIsoRealValida, exportarCalibracaoLote, gerarCsv, obterLimitesTurma, obterStatusLgpd, obterStatusLgpdAsync, regenerarCodigosTurma, salvarFimSemestre } from './src/admin.js';
+import { calcularLiberacaoIso, calcularMediasGerais, calcularStatusENotaModulo, carregarMatrizNotas, csvCell, dataIsoRealValida, exportarCalibracaoLote, gerarCsv, obterLimitesTurma, obterStatusLgpd, obterStatusLgpdAsync, regenerarCodigosTurma, salvarFimSemestre } from './src/admin.js';
 import { APP_HTML } from './src/app-html.js';
 import { ADMIN_HTML } from './src/admin-html.js';
 
 let falhas = 0;
-async function caso(nome, fn) {
-  try { await fn(); console.log('ok   ', nome); }
-  catch (e) { falhas++; console.error('FALHA', nome, '->', e.message); }
+const pendentes = [];
+function caso(nome, fn) {
+  const p = Promise.resolve().then(fn).then(
+    () => console.log('ok   ', nome),
+    (e) => { falhas++; console.error('FALHA', nome, '->', e.message); }
+  );
+  pendentes.push(p);
+  return p;
 }
 
 caso('limites padrão são 55 por turma e 110 por semestre', () => {
@@ -183,6 +188,7 @@ caso('regenerarCodigosTurma rejeita lote inteiro se um ID não pertencer à turm
   const mockDb = {
     prepare() {
       return {
+        bind() { return this; },
         async all() {
           return {
             results: [
@@ -210,5 +216,22 @@ caso('regenerarCodigosTurma rejeita lote inteiro se um ID não pertencer à turm
   assert.equal(batchChamado, false);
 });
 
+caso('liberacao_em adiciona 60 s a fecha_em e nota não libera antes da tolerância', () => {
+  const fecha = '2026-12-31T23:59:00.000Z';
+  assert.equal(calcularLiberacaoIso(fecha), '2027-01-01T00:00:00.000Z');
+  const antes = calcularStatusENotaModulo({
+    totalQuestoes: 5, respondidas: 0, avaliadas: 0, fechaEm: fecha,
+    agoraMs: Date.parse('2026-12-31T23:59:30.000Z'),
+  });
+  assert.equal(antes.modulo_liberado, false);
+  const depois = calcularStatusENotaModulo({
+    totalQuestoes: 5, respondidas: 0, avaliadas: 0, fechaEm: fecha,
+    agoraMs: Date.parse('2027-01-01T00:00:00.000Z'),
+  });
+  assert.equal(depois.modulo_liberado, true);
+  assert.equal(depois.nota_modulo, 0);
+});
+
+await Promise.all(pendentes);
 console.log('falhas (teste-admin):', falhas);
 if (falhas > 0) process.exit(1);
