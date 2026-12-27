@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { calcularMediasGerais, csvCell, dataIsoRealValida, gerarCsv, obterLimitesTurma, obterStatusLgpd, obterStatusLgpdAsync, salvarFimSemestre } from './src/admin.js';
+import { calcularMediasGerais, csvCell, dataIsoRealValida, exportarCalibracaoLote, gerarCsv, obterLimitesTurma, obterStatusLgpd, obterStatusLgpdAsync, salvarFimSemestre } from './src/admin.js';
 import { APP_HTML } from './src/app-html.js';
 import { ADMIN_HTML } from './src/admin-html.js';
 
@@ -124,6 +124,45 @@ caso('calcularMediasGerais agrega 15 módulos em no máximo 2 consultas SQL', as
   assert.equal(medias.length, 1);
   assert.equal(medias[0].media_geral, 80);
   assert.equal(medias[0].status, 'consolidado');
+});
+
+caso('exportarCalibracaoLote usa consultas agregadas (sem N+1) e inclui conceitos_chave/justificativa_esperada', async () => {
+  let queries = 0;
+  const mockDb = {
+    prepare(sql) {
+      queries++;
+      return {
+        bind() { return this; },
+        async first() { return { lote_id: 'LOT-TEST-1', modulo_id: 'm1' }; },
+        async all() {
+          if (sql.includes('FROM calibracao_amostras ca')) {
+            return {
+              results: Array.from({ length: 10 }, (_, i) => ({
+                id_amostra: `AM-${i}`, lote_id: 'LOT-TEST-1', modulo_id: 'm1',
+                enunciado: 'E', conceitos_chave: 'VPL', justificativa_esperada: 'Esp',
+                ordem_visual: '["A","B"]', questao_id: `q-${i}`,
+                escolha_inicial: 'A', justificativa: 'J', confronto: 'C',
+                escolha_final: 'B', replica: 'R', niveis_sugeridos: null,
+              })),
+            };
+          }
+          return {
+            results: Array.from({ length: 10 }, (_, i) => [
+              { questao_id: `q-${i}`, letra: 'A', texto: 'TA', valor: 0 },
+              { questao_id: `q-${i}`, letra: 'B', texto: 'TB', valor: 100 },
+            ]).flat(),
+          };
+        },
+      };
+    },
+  };
+  const res = await exportarCalibracaoLote(mockDb, new URL('http://localhost/api/admin/calibracao/docente?lote_id=LOT-TEST-1'), 'docente');
+  const txt = await res.text();
+  const cab = txt.replace(/^\uFEFF/, '').split(/\r?\n/)[0];
+  assert.equal(res.status, 200);
+  assert.equal(queries, 3); // 1 lote + 1 amostras + 1 alternativas agregadas (sem N+1)
+  assert.ok(cab.includes('conceitos_chave') && cab.includes('justificativa_esperada'));
+  assert.ok(!/\bia_/i.test(cab) && !/\bnota\b/i.test(cab));
 });
 
 console.log('falhas (teste-admin):', falhas);

@@ -441,8 +441,8 @@ export async function exportarCalibracaoLote(db, url, tipo) {
   if (!lote) return resposta(404, { erro: 'Nenhum lote de calibração ativo encontrado. Gere um lote primeiro.' });
 
   const { results } = await db.prepare(
-    `SELECT ca.id_amostra, ca.lote_id, q.modulo_id, q.enunciado, t.ordem_visual,
-            t.questao_id, t.escolha_inicial, t.justificativa, t.confronto, t.escolha_final, t.replica,
+    `SELECT ca.id_amostra, ca.lote_id, q.modulo_id, q.enunciado, q.conceitos_chave, q.justificativa_esperada,
+            t.ordem_visual, t.questao_id, t.escolha_inicial, t.justificativa, t.confronto, t.escolha_final, t.replica,
             av.niveis_sugeridos
      FROM calibracao_amostras ca
      JOIN tentativas t ON t.id = ca.tentativa_id
@@ -470,11 +470,24 @@ export async function exportarCalibracaoLote(db, url, tipo) {
     });
   }
 
-  // calibracao_docente_cega.csv: NENHUM dado da IA
+  // calibracao_docente_cega.csv: NENHUM dado da IA, nem nota; busca alternativas em 1 única consulta agregada
+  const { results: todasAlts } = await db.prepare(
+    `SELECT DISTINCT a.questao_id, a.letra, a.texto, a.valor
+     FROM alternativas a
+     JOIN tentativas t ON t.questao_id = a.questao_id
+     JOIN calibracao_amostras ca ON ca.tentativa_id = t.id
+     WHERE ca.lote_id = ?`
+  ).bind(lote.lote_id).all();
+
+  const altsPorQuestao = new Map();
+  for (const a of todasAlts) {
+    if (!altsPorQuestao.has(a.questao_id)) altsPorQuestao.set(a.questao_id, []);
+    altsPorQuestao.get(a.questao_id).push(a);
+  }
+
   const letrasVis = ['A', 'B', 'C', 'D'];
-  const rows = [];
-  for (const r of results) {
-    const { results: alts } = await db.prepare('SELECT letra, texto, valor FROM alternativas WHERE questao_id = ?').bind(r.questao_id).all();
+  const rows = results.map((r) => {
+    const alts = altsPorQuestao.get(r.questao_id) || [];
     let ordem = null;
     if (r.ordem_visual) { try { ordem = JSON.parse(r.ordem_visual); } catch {} }
     if (!Array.isArray(ordem) || !ordem.length) ordem = alts.map((a) => a.letra).sort();
@@ -482,16 +495,16 @@ export async function exportarCalibracaoLote(db, url, tipo) {
     const altsExib = ordem.map((lp, idx) => `${letrasVis[idx]}) ${mapa.get(lp)?.texto || ''}`).join(' | ');
     const visDe = (lp) => { const idx = ordem.indexOf(lp); return idx >= 0 ? `${letrasVis[idx]} (${lp})` : lp; };
     const gab = alts.find((a) => Number(a.valor) === 100);
-    rows.push([
-      r.lote_id, r.id_amostra, r.modulo_id, r.enunciado, altsExib,
-      gab ? visDe(gab.letra) : '', visDe(r.escolha_inicial), r.justificativa,
+    return [
+      r.lote_id, r.id_amostra, r.modulo_id, r.enunciado, r.conceitos_chave || '', r.justificativa_esperada || '',
+      altsExib, gab ? visDe(gab.letra) : '', visDe(r.escolha_inicial), r.justificativa,
       r.confronto || '', visDe(r.escolha_final), r.replica || '',
       '', '', '', '',
-    ]);
-  }
+    ];
+  });
   const cab = [
-    'lote_id', 'id_amostra', 'modulo', 'enunciado', 'alternativas_exibidas',
-    'gabarito', 'escolha_inicial', 'justificativa', 'confronto', 'decisao_final', 'replica',
+    'lote_id', 'id_amostra', 'modulo', 'enunciado', 'conceitos_chave', 'justificativa_esperada',
+    'alternativas_exibidas', 'gabarito', 'escolha_inicial', 'justificativa', 'confronto', 'decisao_final', 'replica',
     'doc_conceitos', 'doc_dados', 'doc_comparacao', 'doc_confronto',
   ];
   return new Response(gerarCsv(cab, rows, sep), {
@@ -1424,52 +1437,8 @@ export async function exportarNotasCsv(db, url) {
   }
 
   if (formato === 'calibracao') {
-    const where = ["t.situacao != 'confronto'", 'av.niveis_sugeridos IS NOT NULL'];
-    const binds = [];
-    if (moduloId) { where.push('q.modulo_id = ?'); binds.push(moduloId); }
-    if (turmaFiltro) { where.push('c.turma = ?'); binds.push(turmaFiltro); }
-    const limite = Math.min(100, Math.max(1, Number(url.searchParams.get('limite') || 30)));
-    binds.push(limite);
-
-    const { results } = await db.prepare(
-      `SELECT t.id AS tentativa_id, q.modulo_id, q.ordem, af.valor AS valor_final,
-              av.niveis_sugeridos, av.niveis_validados, av.nota, av.flag_revisao, av.motivo_flag,
-              t.justificativa, t.replica
-       FROM tentativas t
-       JOIN questoes q ON q.id = t.questao_id
-       JOIN codigos c ON c.hash = t.codigo_hash
-       LEFT JOIN alternativas af ON af.questao_id = t.questao_id AND af.letra = t.escolha_final
-       JOIN avaliacoes av ON av.tentativa_id = t.id
-       WHERE ${where.join(' AND ')}
-       ORDER BY t.criado_em ASC
-       LIMIT ?`
-    ).bind(...binds).all();
-
-    const cab = [
-      'tentativa_id', 'modulo_id', 'questao_ordem', 'valor_final',
-      'ia_conceitos', 'ia_dados', 'ia_comparacao', 'ia_confronto',
-      'doc_conceitos', 'doc_dados', 'doc_comparacao', 'doc_confronto',
-      'nota_final', 'flag_revisao', 'motivo_flag', 'justificativa', 'replica',
-    ];
-    const rows = results.map((r) => {
-      const ia = extrairMapaNiveis(r.niveis_sugeridos)?.criterios;
-      const doc = extrairMapaNiveis(r.niveis_validados)?.criterios;
-      return [
-        r.tentativa_id, r.modulo_id, r.ordem, r.valor_final ?? '',
-        ia?.conceitos.nivel ?? '', ia?.dados.nivel ?? '', ia?.comparacao.nivel ?? '', ia?.confronto.nivel ?? '',
-        doc?.conceitos.nivel ?? '', doc?.dados.nivel ?? '', doc?.comparacao.nivel ?? '', doc?.confronto.nivel ?? '',
-        fmtNum(r.nota), r.flag_revisao ? 1 : 0, r.motivo_flag || '',
-        String(r.justificativa || '').replace(/\r?\n/g, ' '),
-        String(r.replica || '').replace(/\r?\n/g, ' '),
-      ];
-    });
-    const csv = gerarCsv(cab, rows, sep);
-    return new Response(csv, {
-      headers: {
-        'Content-Type': 'text/csv; charset=utf-8',
-        'Content-Disposition': `attachment; filename="platao-calibracao-${moduloId || 'todos'}.csv"`,
-        'Cache-Control': 'no-store',
-      },
+    return resposta(400, {
+      erro: 'O formato único "calibracao" foi removido. Use /api/admin/calibracao/gerar e baixe os arquivos separados em /api/admin/calibracao/docente e /api/admin/calibracao/ia.',
     });
   }
 

@@ -257,7 +257,6 @@ export const ADMIN_HTML = `<!doctype html>
               <option value="classroom">Google Classroom (Nome, E-mail, Código, Nota, Status)</option>
               <option value="modulo">Completo por módulo (com trajetórias)</option>
               <option value="matriz">Matriz consolidada (todos os módulos)</option>
-              <option value="calibracao">Amostra de calibração às cegas (sem identificação)</option>
             </select>
           </label>
           <label>Módulo<br><select id="expMod"><option value="">Média geral (todos os módulos)</option></select></label>
@@ -277,6 +276,21 @@ export const ADMIN_HTML = `<!doctype html>
         </div>
         <button id="btnBaixarCsv" class="teal" type="button">Baixar planilha pronta para Google Classroom</button>
         <div id="expMsg"></div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0">Calibração científica às cegas (Etapa 5)</h3>
+        <p class="muted">Gere uma amostra aleatória de até 30 respostas corrigidas pela IA (não revisadas pelo docente) e baixe os dois CSVs separados do mesmo lote: o arquivo <strong>docente (cego)</strong> nunca inclui níveis da IA nem notas.</p>
+        <div class="row-left" style="margin-bottom:12px">
+          <label>Módulo<br><select id="calMod"><option value="">Selecione um módulo…</option></select></label>
+        </div>
+        <div class="row-left" style="gap:8px;flex-wrap:wrap">
+          <button id="btnCalGerar" type="button">Gerar nova amostra</button>
+          <button id="btnCalBaixarNovamente" class="sec" type="button">Baixar novamente</button>
+          <button id="btnCalDocente" class="teal" type="button">Baixar CSV docente (cego)</button>
+          <button id="btnCalIa" class="sec" type="button">Baixar chave da IA</button>
+        </div>
+        <div id="calMsg"></div>
       </div>
     </div>
 
@@ -515,11 +529,13 @@ function preencherSelects(resumo) {
   sync($('#revMod'), modOpts, 'Todos');
   sync($('#revTurma'), turmaOpts, 'Todas');
   sync($('#expMod'), modOpts, 'Média geral (todos)');
+  sync($('#calMod'), modOpts, 'Selecione um módulo…');
   sync($('#expTurma'), turmaOpts, 'Todas as turmas');
   sync($('#delMod'), modOpts, 'Selecione…');
   sync($('#delTurma'), turmaOpts, 'Selecione…');
 
   if (!$('#expMod').value && mods.length) $('#expMod').value = mods[0].id;
+  if (!$('#calMod').value && mods.length) $('#calMod').value = mods[0].id;
 }
 
 async function carregarResumo() {
@@ -1262,6 +1278,48 @@ $('#btnBaixarCsv').onclick = async () => {
     setMsg($('#expMsg'), 'err', err.message);
   }
 };
+
+async function baixarCalibracaoCsv(tipo) {
+  const mod = $('#calMod').value;
+  if (!mod) { setMsg($('#calMsg'), 'err', 'Selecione um módulo.'); return; }
+  const sep = $('#expSep').value;
+  const q = new URLSearchParams({ modulo_id: mod, sep });
+  const r = await api('/api/admin/calibracao/' + tipo + '?' + q.toString());
+  const blob = await r.blob();
+  const disp = r.headers.get('Content-Disposition') || '';
+  const m = /filename="([^"]+)"/.exec(disp);
+  const fname = m ? m[1] : ('calibracao-' + tipo + '.csv');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = fname;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  setMsg($('#calMsg'), 'ok', 'Arquivo "' + fname + '" baixado.');
+}
+
+$('#btnCalGerar').addEventListener('click', async () => {
+  const mod = $('#calMod').value;
+  if (!mod) { setMsg($('#calMsg'), 'err', 'Selecione um módulo.'); return; }
+  setMsg($('#calMsg'), '', '');
+  try {
+    const r = await api('/api/admin/calibracao/gerar', {
+      method: 'POST',
+      body: JSON.stringify({ modulo_id: mod, tamanho: 30 }),
+    });
+    setMsg($('#calMsg'), 'ok', 'Nova amostra gerada: lote ' + r.lote_id + ' (' + r.total + ' resposta(s)). Baixe os dois CSVs separados.');
+  } catch (err) {
+    setMsg($('#calMsg'), 'err', err.message);
+  }
+});
+$('#btnCalBaixarNovamente').addEventListener('click', async () => {
+  try { await baixarCalibracaoCsv('docente'); } catch (err) { setMsg($('#calMsg'), 'err', err.message); }
+});
+$('#btnCalDocente').addEventListener('click', async () => {
+  try { await baixarCalibracaoCsv('docente'); } catch (err) { setMsg($('#calMsg'), 'err', err.message); }
+});
+$('#btnCalIa').addEventListener('click', async () => {
+  try { await baixarCalibracaoCsv('ia'); } catch (err) { setMsg($('#calMsg'), 'err', err.message); }
+});
 
 $('#delEscopo').onchange = () => {
   const escopo = $('#delEscopo').value;

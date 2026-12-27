@@ -1,9 +1,7 @@
 #!/usr/bin/env node
 // Etapa 5 — Calibração científica: Kappa ponderado quadrático de Cohen (Node puro, sem dependências externas).
-// Uso (dois arquivos — calibracao cega):
+// Uso obrigatório (dois arquivos — calibração cega):
 //   node scripts/calcular-kappa.mjs calibracao_docente_cega.csv calibracao_ia_chave.csv
-// Uso (arquivo único — compatibilidade):
-//   node scripts/calcular-kappa.mjs calibracao.csv
 
 import { readFileSync } from 'node:fs';
 
@@ -194,40 +192,13 @@ export function analisarDoisCsvsCalibracao(csvDocente, csvIa) {
   return finalizarRelatorio(porCriterio, todosPares, loteId);
 }
 
-export function analisarCsvCalibracao(conteudoCsv) {
-  const rows = parseCsvCompleto(conteudoCsv);
-  if (rows.length < 2) throw new Error('CSV vazio ou sem linhas de dados.');
-  const cab = rows[0].map((c) => c.trim().toLowerCase());
-  const idx = {};
-  for (const c of CRITERIOS) {
-    const iIa = cab.indexOf(`ia_${c}`);
-    const iDoc = cab.indexOf(`doc_${c}`);
-    if (iIa === -1 || iDoc === -1) throw new Error(`Colunas obrigatórias ausentes para "${c}": espere ia_${c} e doc_${c}.`);
-    idx[c] = { ia: iIa, doc: iDoc };
-  }
-  const porCriterio = Object.fromEntries(CRITERIOS.map((c) => [c, []]));
-  const todosPares = [];
-  for (const cols of rows.slice(1)) {
-    for (const c of CRITERIOS) {
-      const rawIa = (cols[idx[c].ia] ?? '').trim();
-      const rawDoc = (cols[idx[c].doc] ?? '').trim();
-      if (rawIa === '' || rawDoc === '') continue;
-      const ia = Number(rawIa);
-      const doc = Number(rawDoc);
-      if (Number.isInteger(ia) && Number.isInteger(doc) && ia >= 0 && ia <= 3 && doc >= 0 && doc <= 3) {
-        porCriterio[c].push([ia, doc]);
-        todosPares.push([ia, doc]);
-      }
-    }
-  }
-  return finalizarRelatorio(porCriterio, todosPares, null);
-}
-
 const isMain = process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, '/').split('/').pop());
-if (isMain && process.argv[2]) {
-  const rel = process.argv[3]
-    ? analisarDoisCsvsCalibracao(readFileSync(process.argv[2], 'utf8'), readFileSync(process.argv[3], 'utf8'))
-    : analisarCsvCalibracao(readFileSync(process.argv[2], 'utf8'));
+if (isMain) {
+  if (!process.argv[2] || !process.argv[3]) {
+    console.error('Uso obrigatório: node scripts/calcular-kappa.mjs calibracao_docente_cega.csv calibracao_ia_chave.csv');
+    process.exit(1);
+  }
+  const rel = analisarDoisCsvsCalibracao(readFileSync(process.argv[2], 'utf8'), readFileSync(process.argv[3], 'utf8'));
 
   console.log('=== Calibração Platão — Kappa Ponderado Quadrático de Cohen ===');
   if (rel.lote_id) console.log(`Lote: ${rel.lote_id}`);

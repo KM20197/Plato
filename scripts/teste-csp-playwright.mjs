@@ -116,6 +116,15 @@ try {
   const nomeArq = download.suggestedFilename();
   assert.ok(nomeArq.endsWith('.csv'), `Download esperado .csv, recebido: ${nomeArq}`);
 
+  // Calibração cega no painel: verifica controles presentes e ausência de formato=calibracao
+  const optCalCount = await page.locator('#expFormato option[value="calibracao"]').count();
+  assert.equal(optCalCount, 0, 'Opção legada formato=calibracao não deve existir');
+  assert.equal(await page.locator('#calMod').count(), 1);
+  assert.equal(await page.locator('#btnCalGerar').count(), 1);
+  assert.equal(await page.locator('#btnCalBaixarNovamente').count(), 1);
+  assert.equal(await page.locator('#btnCalDocente').count(), 1);
+  assert.equal(await page.locator('#btnCalIa').count(), 1);
+
   // 4. Fluxo de login do estudante com código real se disponível via env
   const codigoTeste = process.env.PLATAO_CODIGO_TESTE;
   if (codigoTeste) {

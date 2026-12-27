@@ -230,10 +230,12 @@ const rCalDoc = await fetch(`${BASE}/api/admin/calibracao/docente?lote_id=${enco
 const calDocTxt = new TextDecoder('utf-8', { ignoreBOM: true }).decode(new Uint8Array(await rCalDoc.arrayBuffer()));
 const rCalIa = await fetch(`${BASE}/api/admin/calibracao/ia?lote_id=${encodeURIComponent(rGerarLote.lote_id)}`, { headers: ADMIN });
 const calIaTxt = new TextDecoder('utf-8', { ignoreBOM: true }).decode(new Uint8Array(await rCalIa.arrayBuffer()));
-checar('CSVs de calibração cega compartilham lote_id e docente não contém colunas ia_',
+checar('CSVs de calibração cega compartilham lote_id, incluem conceitos_chave/justificativa_esperada e omitem colunas ia_/nota',
   rCalDoc.status === 200 && rCalIa.status === 200
   && calDocTxt.includes(rGerarLote.lote_id) && calIaTxt.includes(rGerarLote.lote_id)
-  && !calDocTxt.includes('ia_conceitos') && calIaTxt.includes('ia_conceitos')
+  && calDocTxt.includes('conceitos_chave') && calDocTxt.includes('justificativa_esperada')
+  && !/\bia_/i.test(calDocTxt.split(/\r?\n/)[0]) && !/\bnota\b/i.test(calDocTxt.split(/\r?\n/)[0])
+  && calIaTxt.includes('ia_conceitos')
 );
 
 const rCsvMod = await fetch(`${BASE}/api/admin/exportar/notas?formato=modulo&modulo_id=financeira-1`, { headers: ADMIN });
@@ -247,8 +249,7 @@ const csvMat = await rCsvMat.text();
 checar('CSV matriz aceita ponto e vírgula', rCsvMat.status === 200 && csvMat.includes('media_geral'));
 
 const rCsvCal = await fetch(`${BASE}/api/admin/exportar/notas?formato=calibracao&limite=30`, { headers: ADMIN });
-const csvCal = await rCsvCal.text();
-checar('CSV calibração omite codigo_hash (avaliação às cegas)', rCsvCal.status === 200 && !csvCal.includes('codigo_hash') && csvCal.includes('doc_conceitos'));
+checar('rota legada formato=calibracao foi removida e retorna 400', rCsvCal.status === 400);
 
 const rDelBad = await fetch(`${BASE}/api/admin/apagar-respostas`, {
   method: 'POST', headers: ADMIN,
