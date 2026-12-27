@@ -711,6 +711,23 @@ async function enriquecerAlternativasVisuais(db, item) {
   }
   if (!Array.isArray(ordem) || !ordem.length) {
     ordem = alts.map((a) => a.letra).sort();
+    // Item 10: se houver codigo_hash disponível, recalcula com o mesmo algoritmo determinístico e persiste.
+    if (item.codigo_hash && item.tentativa_id && db) {
+      const enc = new TextEncoder();
+      const buf = await crypto.subtle.digest('SHA-256', enc.encode(`${item.codigo_hash}|${item.questao_id}`));
+      const h = [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+      const arr = ['A', 'B', 'C', 'D'].filter((l) => ordem.includes(l));
+      for (let i = arr.length - 1; i > 0; i--) {
+        const byte = parseInt(h.slice((arr.length - 1 - i) * 2, (arr.length - i) * 2), 16);
+        const j = byte % (i + 1);
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+      }
+      ordem = arr;
+      try {
+        await db.prepare('UPDATE tentativas SET ordem_visual = ? WHERE id = ? AND (ordem_visual IS NULL OR ordem_visual = \'\')')
+          .bind(JSON.stringify(ordem), item.tentativa_id).run();
+      } catch { /* ignora erro em mock de teste */ }
+    }
   }
   const letrasVis = ['A', 'B', 'C', 'D'];
   const mapaAlt = new Map(alts.map((a) => [a.letra, a]));

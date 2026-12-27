@@ -61,7 +61,9 @@ export async function gerarConfronto(env, { enunciado, alternativaTexto, alterna
   if (modoEconomico) {
     return { texto: confrontoReserva, origem: 'reserva', motivo: 'modo_economico' };
   }
-  const limite = Number(env.LIMITE_CONFRONTO_NEURONS || 6500);
+  const limiteConf = Number(env.LIMITE_CONFRONTO_NEURONS || 6500);
+  const limiteTotal = Number(env.LIMITE_TOTAL_NEURONS || 9500);
+  const limiarReserva = Math.min(limiteConf, Math.floor(limiteTotal * LIMIAR_RESERVA_PCT));
   const custo = Number(env.NEURONS_POR_CONFRONTO || NEURONS_PADRAO);
   if (!env.AI || !env.MODELO_IA) {
     return { texto: confrontoReserva, origem: 'reserva' };
@@ -69,9 +71,9 @@ export async function gerarConfronto(env, { enunciado, alternativaTexto, alterna
 
   const dia = hojeUtc();
   const uso = await env.DB.prepare('SELECT neurons_estimados FROM uso_diario_ia WHERE dia = ?').bind(dia).first();
-  // Aos 85% do limite diário, o confronto passa automaticamente às perguntas de reserva.
-  if ((uso?.neurons_estimados ?? 0) >= Math.floor(limite * LIMIAR_RESERVA_PCT)) {
-    return { texto: confrontoReserva, origem: 'reserva', motivo: 'limiar_85_pct' };
+  // O confronto passa à reserva no menor valor entre LIMITE_CONFRONTO_NEURONS e 85% de LIMITE_TOTAL_NEURONS.
+  if ((uso?.neurons_estimados ?? 0) >= limiarReserva) {
+    return { texto: confrontoReserva, origem: 'reserva', motivo: 'limiar_confronto' };
   }
 
   const sistema = montarPromptConfronto();

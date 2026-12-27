@@ -585,6 +585,7 @@ async function iniciarOuRetomarModulo(env, sessao, moduloId) {
   const db = env.DB;
   const m = await db.prepare('SELECT * FROM modulos WHERE id = ? AND ativo = 1').bind(moduloId).first();
   if (!m) return resposta(404, { erro: 'Módulo não encontrado.' });
+  if (Number(m.arquivado || 0) === 1) return resposta(403, { erro: 'Este módulo está arquivado e não aceita novas respostas.' });
 
   let ses = await db.prepare(
     'SELECT * FROM sessoes_modulo WHERE codigo_hash = ? AND modulo_id = ? AND versao = ?'
@@ -691,7 +692,7 @@ async function registrarEscolhaInicial(request, env, sessao) {
   }
 
   const q = await db.prepare(
-    `SELECT q.id, q.modulo_id, q.versao, q.enunciado, m.duracao_min, m.fecha_em, m.modo_economico, s.iniciado_em, s.concluido_em
+    `SELECT q.id, q.modulo_id, q.versao, q.enunciado, m.duracao_min, m.fecha_em, m.modo_economico, m.arquivado, s.iniciado_em, s.concluido_em
      FROM questoes q
      JOIN modulos m ON m.id = q.modulo_id AND m.versao = q.versao AND m.ativo = 1
      JOIN sessoes_modulo s ON s.modulo_id = m.id AND s.versao = m.versao AND s.codigo_hash = ?
@@ -699,6 +700,7 @@ async function registrarEscolhaInicial(request, env, sessao) {
   ).bind(sessao.hash, questao_id, modulo_id).first();
 
   if (!q) return resposta(404, { erro: 'Sessão ou questão não encontrada.' });
+  if (Number(q.arquivado || 0) === 1) return resposta(403, { erro: 'Este módulo está arquivado e não aceita novas respostas.' });
   if (q.concluido_em) return resposta(409, { erro: 'Módulo já concluído.' });
 
   const expiraMs = Math.min(Date.parse(q.iniciado_em) + q.duracao_min * 60 * 1000, q.fecha_em ? Date.parse(q.fecha_em) : Infinity);
@@ -788,7 +790,7 @@ async function registrarReplicaFinal(request, env, sessao, ctx) {
 
   const t = await db.prepare(
     `SELECT t.id, t.questao_id, t.situacao, q.modulo_id, q.versao,
-            m.duracao_min, m.fecha_em, s.iniciado_em
+            m.duracao_min, m.fecha_em, m.arquivado, s.iniciado_em
      FROM tentativas t
      JOIN questoes q ON q.id = t.questao_id
      JOIN modulos m ON m.id = q.modulo_id AND m.versao = q.versao
@@ -797,6 +799,7 @@ async function registrarReplicaFinal(request, env, sessao, ctx) {
   ).bind(tentativa_id, sessao.hash).first();
 
   if (!t) return resposta(404, { erro: 'Tentativa não encontrada.' });
+  if (Number(t.arquivado || 0) === 1) return resposta(403, { erro: 'Este módulo está arquivado e não aceita novas respostas.' });
   if (t.situacao !== 'confronto') return resposta(409, { erro: 'Réplica já registrada para esta questão.' });
 
   const expiraMs = Math.min(Date.parse(t.iniciado_em) + t.duracao_min * 60 * 1000, t.fecha_em ? Date.parse(t.fecha_em) : Infinity);
@@ -843,6 +846,7 @@ async function registrarReplicaFinal(request, env, sessao, ctx) {
 async function consultarResultado(db, sessao, moduloId) {
   const m = await db.prepare('SELECT * FROM modulos WHERE id = ? AND ativo = 1').bind(moduloId).first();
   if (!m) return resposta(404, { erro: 'Módulo não encontrado.' });
+  if (Number(m.arquivado || 0) === 1) return resposta(403, { erro: 'Este módulo está arquivado e não aceita novas respostas.' });
 
   const ses = await db.prepare(
     'SELECT * FROM sessoes_modulo WHERE codigo_hash = ? AND modulo_id = ? AND versao = ?'
@@ -1072,7 +1076,7 @@ async function statusFila(db) {
     'SELECT COUNT(*) AS total FROM avaliacoes WHERE flag_revisao = 1'
   ).first();
   const contestacoes = await db.prepare(
-    'SELECT COUNT(*) AS total FROM avaliacoes WHERE contestacao IS NOT NULL AND validado_em IS NULL'
+    'SELECT COUNT(*) AS total FROM avaliacoes WHERE contestacao IS NOT NULL AND (validado_em IS NULL OR (contestado_em IS NOT NULL AND validado_em < contestado_em))'
   ).first();
   const dia = new Date().toISOString().slice(0, 10);
   const uso = await db.prepare(

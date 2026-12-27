@@ -614,7 +614,7 @@ export async function obterResumoPainel(env, url) {
      WHERE av.flag_revisao = 1 OR t.situacao = 'sugerida'`
   ).first();
   const contestacoesRow = await db.prepare(
-    'SELECT COUNT(*) AS total FROM avaliacoes WHERE contestacao IS NOT NULL AND validado_em IS NULL'
+    'SELECT COUNT(*) AS total FROM avaliacoes WHERE contestacao IS NOT NULL AND (validado_em IS NULL OR (contestado_em IS NOT NULL AND validado_em < contestado_em))'
   ).first();
 
   const dia = new Date().toISOString().slice(0, 10);
@@ -777,7 +777,7 @@ export async function listarExcecoes(db, url) {
   const binds = [];
 
   if (filtro === 'pendentes') {
-    where.push("(av.flag_revisao = 1 OR t.situacao = 'sugerida' OR (av.contestacao IS NOT NULL AND av.validado_em IS NULL))");
+    where.push("(av.flag_revisao = 1 OR t.situacao = 'sugerida' OR (av.contestacao IS NOT NULL AND (av.validado_em IS NULL OR (av.contestado_em IS NOT NULL AND av.validado_em < av.contestado_em))))");
   } else if (filtro === 'contestacoes') {
     where.push('av.contestacao IS NOT NULL');
   } else if (filtro === 'validadas') {
@@ -806,7 +806,7 @@ export async function listarExcecoes(db, url) {
      LEFT JOIN avaliacoes av ON av.tentativa_id = t.id
      WHERE ${where.join(' AND ')}
      ORDER BY
-       CASE WHEN av.contestacao IS NOT NULL AND av.validado_em IS NULL THEN 0
+       CASE WHEN av.contestacao IS NOT NULL AND (av.validado_em IS NULL OR (av.contestado_em IS NOT NULL AND av.validado_em < av.contestado_em)) THEN 0
             WHEN av.flag_revisao = 1 OR t.situacao = 'sugerida' THEN 1
             ELSE 2 END ASC,
        t.criado_em ASC`
