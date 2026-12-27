@@ -247,7 +247,7 @@ async function renderModulos() {
       const destacado = moduloDesejado && m.id === moduloDesejado;
       const prazo = m.fecha_em ? new Date(m.fecha_em).toLocaleString('pt-BR') : 'Sem data limite';
       const badgeClass = m.concluido ? 'ok' : (m.aberto ? '' : 'warn');
-      const statusTxt = m.concluido ? 'Concluído (' + m.respondidas + '/' + m.total_questoes + ')' : (m.aberto ? (m.iniciado ? 'Em andamento (' + m.respondidas + '/' + m.total_questoes + ')' : 'Disponível') : 'Fechado / Aguardando abertura');
+      const statusTxt = m.concluido ? 'Concluído (' + m.respondidas + '/' + m.total_questoes + ')' : (m.arquivado ? 'Arquivado' : (m.aberto ? (m.iniciado ? 'Em andamento (' + m.respondidas + '/' + m.total_questoes + ')' : 'Disponível') : 'Fechado / Aguardando abertura'));
       const estiloCard = destacado ? ' style="border:2px solid var(--primary);box-shadow:0 4px 14px rgba(31,111,84,.16)"' : '';
       return \`<article class="card"\${estiloCard}>
         <div class="row"><strong>\${esc(m.titulo)}\${destacado ? ' <span class="badge ok">Selecionado</span>' : ''}</strong><span class="badge \${badgeClass}">\${statusTxt}</span></div>

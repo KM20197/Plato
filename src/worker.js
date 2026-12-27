@@ -540,14 +540,14 @@ function estaAberto(m, agoraMs) {
 async function listarModulos(db, sessao) {
   const agora = Date.now();
   const { results } = await db.prepare(
-    `SELECT m.id, m.versao, m.titulo, m.abre_em, m.fecha_em, m.duracao_min,
+    `SELECT m.id, m.versao, m.titulo, m.abre_em, m.fecha_em, m.duracao_min, m.arquivado,
             s.iniciado_em, s.concluido_em, s.protocolo,
             (SELECT COUNT(*) FROM questoes q WHERE q.modulo_id = m.id AND q.versao = m.versao) AS total_questoes,
             (SELECT COUNT(*) FROM tentativas t JOIN questoes q ON q.id = t.questao_id
               WHERE q.modulo_id = m.id AND q.versao = m.versao AND t.codigo_hash = ? AND t.situacao != 'confronto') AS respondidas
      FROM modulos m
      LEFT JOIN sessoes_modulo s ON s.modulo_id = m.id AND s.versao = m.versao AND s.codigo_hash = ?
-     WHERE m.ativo = 1 AND m.arquivado = 0
+     WHERE m.ativo = 1 AND (m.arquivado = 0 OR s.iniciado_em IS NOT NULL)
      ORDER BY m.publicado_em DESC`
   ).bind(sessao.hash, sessao.hash).all();
 
@@ -567,7 +567,8 @@ async function listarModulos(db, sessao) {
         fecha_em: m.fecha_em,
         liberacao_em: liberacaoMs !== null ? new Date(liberacaoMs).toISOString() : null,
         duracao_min: m.duracao_min,
-        aberto: estaAberto(m, agora),
+        arquivado: Number(m.arquivado || 0) === 1,
+        aberto: Number(m.arquivado || 0) === 1 ? false : estaAberto(m, agora),
         iniciado: Boolean(m.iniciado_em),
         concluido: Boolean(m.concluido_em),
         tempo_esgotado: tempoEsgotado,

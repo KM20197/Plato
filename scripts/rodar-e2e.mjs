@@ -92,6 +92,30 @@ try {
     },
   });
   if (process.env.PLATAO_SKIP_CSP !== '1') {
+    // Semeia 1 turma, 1 estudante e 1 tentativa avaliada (não revisada) para o Playwright testar calibração cega, regenerar código e edição de textos
+    const seedSql = path.join(tmpDir, 'pw-seed.sql');
+    const niveisJson = JSON.stringify({
+      valor_final: 100, pontos_escolha: 40, pontos_justificativa: 40,
+      criterios: {
+        conceitos: { nivel: 2, trecho: 'VPL positivo' },
+        dados: { nivel: 2, trecho: 'taxa de desconto' },
+        comparacao: { nivel: 2, trecho: 'alternativa A' },
+        confronto: { nivel: 2, trecho: 'mantive minha decisão' },
+      },
+      observacao: 'Boa análise.', feedback_formativo: 'Bom domínio conceitual.',
+    }).replace(/'/g, "''");
+    writeFileSync(seedSql, `
+INSERT OR IGNORE INTO codigos (hash, hash_acesso, id_publico, turma, codigo_exibicao, nome_aluno, email_aluno, sessao_rev)
+VALUES ('${'1'.repeat(64)}', '${'1'.repeat(64)}', 'EST-AA11BB22', 'Turma PW', NULL, 'Ana PW', 'ana.pw@ufba.br', 0);
+INSERT OR IGNORE INTO sessoes_modulo (codigo_hash, modulo_id, versao, iniciado_em, concluido_em, protocolo)
+VALUES ('${'1'.repeat(64)}', 'financeira-1', 1, '2026-12-01T10:00:00.000Z', '2026-12-01T10:20:00.000Z', 'PLT-PW01');
+INSERT OR IGNORE INTO tentativas (id, codigo_hash, questao_id, escolha_inicial, justificativa, confronto, origem_confronto, replica, escolha_final, ordem_visual, situacao)
+VALUES ('pw-tent-1', '${'1'.repeat(64)}', 'financeira-1:1:q1', 'A', 'Justificativa com VPL positivo e taxa de desconto adequada ao caso.', 'Qual o risco?', 'reserva', 'Mantive minha decisão considerando a alternativa.', 'A', '["A","B"]', 'sugerida');
+INSERT OR IGNORE INTO avaliacoes (tentativa_id, modelo, niveis_sugeridos, nota, flag_revisao, motivo_flag, status_ia, tentativas_ia)
+VALUES ('pw-tent-1', 'mock-ia', '${niveisJson}', 80, 1, 'revisao_teste_pw', 'concluido', 1);
+`, 'utf8');
+    runWranglerSync(['d1', 'execute', 'tutor', '--local', '--config', cfgPath, '--persist-to', persistDir, '--file', seedSql]);
+
     console.log('=== Executando scripts/teste-csp-playwright.mjs (Chromium real) ===');
     execFileSync(process.execPath, ['scripts/teste-csp-playwright.mjs'], {
       stdio: 'inherit',
@@ -99,6 +123,7 @@ try {
         ...process.env,
         PLATAO_URL: 'http://127.0.0.1:8787',
         ADMIN_TOKEN: 'teste',
+        PLATAO_PW_SEEDED: '1',
       },
     });
   }

@@ -264,6 +264,34 @@ const rDelOk = await fetch(`${BASE}/api/admin/apagar-respostas`, {
 const dDel = await rDelOk.json();
 checar('apaga avaliações, tentativas, sessões e códigos da turma', rDelOk.status === 200 && dDel.apagados.tentativas === 5 && dDel.apagados.codigos === 2);
 
+// Item 10: módulo arquivado bloqueia novas respostas, mas /resultado e lista continuam acessíveis para quem participou
+const rArqSet = await fetch(`${BASE}/api/admin/modulos/financeira-1/arquivar`, {
+  method: 'POST', headers: ADMIN,
+  body: JSON.stringify({ arquivado: true }),
+});
+checar('arquiva módulo financeira-1', rArqSet.status === 200);
+await fetch(`${BASE}/api/admin/codigos`, {
+  method: 'POST', headers: ADMIN,
+  body: JSON.stringify({ turma: 'ArqT', alunos: [{ codigo: 'ARQ-001', nome_aluno: 'Arq', email_aluno: 'arq@ufba.br' }] }),
+});
+const rEntArq = await (await fetch(`${BASE}/api/entrar`, {
+  method: 'POST', headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ codigo: 'ARQ-001', aceite_privacidade: true }),
+})).json();
+const ALUNO_ARQ = { 'Content-Type': 'application/json', Authorization: `Bearer ${rEntArq.token}` };
+const rIniArq = await fetch(`${BASE}/api/modulos/financeira-1/iniciar`, { method: 'POST', headers: ALUNO_ARQ });
+checar('módulo arquivado bloqueia iniciar (403)', rIniArq.status === 403);
+// Reverte arquivamento para não afetar passos seguintes
+await fetch(`${BASE}/api/admin/modulos/financeira-1/arquivar`, {
+  method: 'POST', headers: ADMIN,
+  body: JSON.stringify({ arquivado: false }),
+});
+// Limpa aluno de teste
+await fetch(`${BASE}/api/admin/apagar-respostas`, {
+  method: 'POST', headers: ADMIN,
+  body: JSON.stringify({ escopo: 'turma', turma: 'ArqT', apagar_codigos: true, exportou_backup: true, confirmacao: 'APAGAR' }),
+});
+
 // Item 3 (Prompt C): JSON malformado e campos ausentes retornam 400 em JSON (nunca 500)
 const rBadJsonEntrar = await fetch(`${BASE}/api/entrar`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{invalido' });
 checar('JSON malformado em /api/entrar retorna 400', rBadJsonEntrar.status === 400);
