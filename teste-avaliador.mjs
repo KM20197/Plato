@@ -272,5 +272,16 @@ await caso('converte usage em neurons pelos preços do gemma-4-26b-a4b-it e bloq
   assert.equal(r.motivo, 'ia_nao_configurada');
 });
 
+// 18. Item 5 (v1.1.1): exceção de serviço/cota retorna erro_servico (não erro_json)
+await caso('exceção na chamada da IA retorna erro_servico sem consumir tentativa', async () => {
+  const envQuota = {
+    MODELO_IA: 'modelo-teste',
+    AI: { run: async () => { throw new Error('429 quota exceeded'); } },
+  };
+  const r = await avaliarTentativaComIA(envQuota, itemBase, { usoAtual: 0 });
+  assert.equal(r.status, 'erro_servico');
+  assert.ok(r.erro.includes('429'));
+});
+
 console.log('falhas (teste-avaliador):', falhas);
 if (falhas > 0) process.exit(1);

@@ -599,6 +599,9 @@ function renderLgpdBadge(lgpd) {
 function renderResumo(d) {
   preencherSelects(d);
   renderLgpdBadge(d.lgpd);
+  if (d.fila?.ultimo_erro_ia?.mensagem) {
+    setMsg($('#filaMsg'), 'warn', 'Último erro de serviço/cota da IA (' + new Date(d.fila.ultimo_erro_ia.em).toLocaleString('pt-BR') + '): ' + d.fila.ultimo_erro_ia.mensagem);
+  }
   const sit = d.fila.situacoes || {};
   const uso = d.fila.uso_ia_hoje || { chamadas: 0, neurons_estimados: 0, limite_total: 9500 };
   const pctUso = Math.min(100, Math.round((uso.neurons_estimados / Math.max(1, uso.limite_total)) * 100));

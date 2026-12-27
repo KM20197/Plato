@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { calcularMediasGerais, carregarMatrizNotas, csvCell, dataIsoRealValida, exportarCalibracaoLote, gerarCsv, obterLimitesTurma, obterStatusLgpd, obterStatusLgpdAsync, salvarFimSemestre } from './src/admin.js';
+import { calcularMediasGerais, carregarMatrizNotas, csvCell, dataIsoRealValida, exportarCalibracaoLote, gerarCsv, obterLimitesTurma, obterStatusLgpd, obterStatusLgpdAsync, regenerarCodigosTurma, salvarFimSemestre } from './src/admin.js';
 import { APP_HTML } from './src/app-html.js';
 import { ADMIN_HTML } from './src/admin-html.js';
 
@@ -176,6 +176,38 @@ caso('exportarCalibracaoLote usa consultas agregadas (sem N+1) e inclui conceito
   assert.equal(queries, 3); // 1 lote + 1 amostras + 1 alternativas agregadas (sem N+1)
   assert.ok(cab.includes('conceitos_chave') && cab.includes('justificativa_esperada'));
   assert.ok(!/\bia_/i.test(cab) && !/\bnota\b/i.test(cab));
+});
+
+caso('regenerarCodigosTurma rejeita lote inteiro se um ID não pertencer à turma', async () => {
+  let batchChamado = false;
+  const mockDb = {
+    prepare() {
+      return {
+        async all() {
+          return {
+            results: [
+              { hash: 'a'.repeat(64), hash_acesso: 'a'.repeat(64), id_publico: 'EST-00000001', turma: 'T1' },
+              { hash: 'b'.repeat(64), hash_acesso: 'b'.repeat(64), id_publico: 'EST-00000002', turma: 'T2' },
+            ],
+          };
+        },
+      };
+    },
+    async batch() { batchChamado = true; return []; },
+  };
+  const req = new Request('http://localhost/api/admin/turmas/T1/regenerar-codigos', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      alunos: [
+        { id_publico: 'EST-00000001', hash_acesso: 'c'.repeat(64) },
+        { id_publico: 'EST-00000002', hash_acesso: 'd'.repeat(64) },
+      ],
+    }),
+  });
+  const res = await regenerarCodigosTurma(req, mockDb, 'T1');
+  assert.equal(res.status, 400);
+  assert.equal(batchChamado, false);
 });
 
 console.log('falhas (teste-admin):', falhas);

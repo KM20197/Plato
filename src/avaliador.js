@@ -480,10 +480,10 @@ export async function avaliarTentativaComIA(env, item, opcoes = {}) {
         modeloUsado = `gemini:${env.GEMINI_MODEL}`;
         usouWorkersAI = false;
       } catch (err2) {
-        return { status: 'erro_json', erro: `Workers AI e Gemini falharam: ${err2.message}`, modelo: 'indisponivel', usouWorkersAI: false, usageTotal: totalUsage };
+        return { status: 'erro_servico', erro: `Workers AI e Gemini falharam: ${err2.message}`, modelo: 'indisponivel', usouWorkersAI: false, usageTotal: totalUsage };
       }
     } else {
-      return { status: 'erro_json', erro: err.message, modelo: modeloUsado || env.MODELO_IA || 'indisponivel', usouWorkersAI: podeUsarWorkersAI, usageTotal: totalUsage };
+      return { status: 'erro_servico', erro: err.message, modelo: modeloUsado || env.MODELO_IA || 'indisponivel', usouWorkersAI: false, usageTotal: totalUsage };
     }
   }
 
@@ -586,6 +586,16 @@ async function liberarLockIA(db, tentativaId, lockToken, novoStatus = 'pendente'
   ).bind(novoStatus, tentativaId, lockToken).run();
 }
 
+async function registrarUltimoErroIA(db, mensagem) {
+  try {
+    const val = String(mensagem ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+    await db.prepare(
+      `INSERT INTO configuracoes (chave, valor, atualizado_em) VALUES ('ultimo_erro_ia', ?, ?)
+       ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor, atualizado_em = excluded.atualizado_em`
+    ).bind(val, new Date().toISOString()).run();
+  } catch { /* ignora se tabela ainda não existir */ }
+}
+
 async function persistirResultadoIA(db, item, res, dia, neuronsPorCorrecao, maxTentativas, opcoes = {}) {
   const agora = new Date().toISOString();
   const novasTentativas = Number(item.tentativas_ia || 0) + 1;
@@ -595,6 +605,13 @@ async function persistirResultadoIA(db, item, res, dia, neuronsPorCorrecao, maxT
   if (res.usouWorkersAI || (res.usageTotal && res.usageTotal.neurons > 0)) {
     const u = res.usageTotal || { neurons: res.neuronsEstimados || neuronsPorCorrecao, tokens_entrada: 0, tokens_saida: 0 };
     await registrarUsoIA(db, dia, { prompt_tokens: u.tokens_entrada, completion_tokens: u.tokens_saida }, u.neurons || neuronsPorCorrecao);
+  }
+
+  // Item 5: erro de serviço/cota/indisponibilidade NÃO consome tentativa, libera lock e registra último erro.
+  if (res.status === 'erro_servico') {
+    await liberarLockIA(db, item.tentativa_id, lockToken, item.validado_em ? 'validado' : 'pendente');
+    await registrarUltimoErroIA(db, res.erro || 'erro_servico_ia');
+    return { erro: true, excecao: false, servico: true };
   }
 
   if (res.status === 'erro_json') {
@@ -881,6 +898,12 @@ export async function processarFila(env, opcoes = {}) {
     }
 
     const outcome = await persistirResultadoIA(db, item, res, dia, neuronsPorCorrecao, maxTentativas, { lockToken });
+    if (outcome.servico) {
+      erros++;
+      adiadas = lote.length - processadas;
+      motivoParada = 'erro_servico_ia';
+      break;
+    }
     if (res.usouWorkersAI) usoAtual += (res.neuronsEstimados || neuronsPorCorrecao);
     processadas++;
     if (outcome.erro) {

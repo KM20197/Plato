@@ -619,6 +619,11 @@ export async function obterResumoPainel(env, url) {
 
   const dia = new Date().toISOString().slice(0, 10);
   const uso = await db.prepare('SELECT chamadas, neurons_estimados FROM uso_diario_ia WHERE dia = ?').bind(dia).first();
+  let ultimoErroIa = null;
+  try {
+    const errRow = await db.prepare("SELECT valor, atualizado_em FROM configuracoes WHERE chave = 'ultimo_erro_ia'").first();
+    if (errRow?.valor) ultimoErroIa = { mensagem: errRow.valor, em: errRow.atualizado_em };
+  } catch { /* tabela ainda não migrada */ }
 
   const where = ["t.situacao != 'confronto'", 't.escolha_final IS NOT NULL'];
   const binds = [];
@@ -736,6 +741,7 @@ export async function obterResumoPainel(env, url) {
       excecoes_pendentes: Number(excecoesRow?.total ?? 0),
       contestacoes_abertas: Number(contestacoesRow?.total ?? 0),
       modelo_ia: env.MODELO_IA || 'não configurado',
+      ultimo_erro_ia: ultimoErroIa,
       uso_ia_hoje: {
         dia,
         chamadas: Number(uso?.chamadas ?? 0),
