@@ -1307,7 +1307,6 @@ async function montarDadosNotasModulo(db, moduloId, turmaFiltro) {
     const notaParcial = calc.nota_parcial;
     return {
       turma: al.turma,
-      codigo_hash: al.hash,
       id_publico: al.id_publico || '',
       codigo_exibicao: al.id_publico || '',
       nome_aluno: al.nome_aluno || '',
@@ -1483,7 +1482,6 @@ export async function carregarMatrizNotas(db, turmaFiltro = '', agoraMs = Date.n
     const med = calcularMediaConsolidada(modulosElegiveisMedia, porMod);
     return {
       turma: al.turma,
-      codigo_hash: al.hash,
       id_publico: al.id_publico || '',
       nome_aluno: al.nome_aluno || '',
       email_aluno: al.email_aluno || '',
@@ -1559,7 +1557,7 @@ export async function exportarNotasCsv(db, url) {
       'Nota do Módulo', 'Status', 'Acerto Direto', 'Aprendizagem Mediada', 'Recuo sob Pressão',
     ];
     const rows = dados.linhas.map((l) => [
-      l.nome_aluno, l.email_aluno, l.codigo_exibicao || l.codigo_hash, l.turma, l.modulo_id, l.protocolo,
+      l.nome_aluno, l.email_aluno, l.id_publico || l.codigo_exibicao || '', l.turma, l.modulo_id, l.protocolo,
       fmtNum(aplicarEscala(l.nota_modulo)), l.status_modulo,
       l.acerto_direto, l.aprendizagem_mediada, l.recuo_sob_pressao,
     ]);
@@ -1581,14 +1579,14 @@ export async function exportarNotasCsv(db, url) {
 
   if (formato === 'matriz') {
     const matriz = await carregarMatrizNotas(db, turmaFiltro);
-    const cab = ['turma', 'codigo_hash'];
+    const cab = ['turma', 'id_publico'];
     for (const m of matriz.modulos) {
       cab.push(`${m.id}_nota`, `${m.id}_protocolo`, `${m.id}_status`);
     }
     cab.push('media_geral');
 
     const rows = matriz.linhas.map((reg) => {
-      const linha = [reg.turma, reg.codigo_hash];
+      const linha = [reg.turma, reg.id_publico];
       for (const m of matriz.modulos) {
         const d = reg.modulos[m.id];
         linha.push(fmtNum(d?.nota), d?.protocolo || '', d?.status || 'nao_iniciado');
@@ -1612,13 +1610,13 @@ export async function exportarNotasCsv(db, url) {
   if (!dados) return resposta(404, { erro: 'Módulo ativo não encontrado.' });
 
   const cab = [
-    'turma', 'codigo_hash', 'modulo_id', 'status_modulo', 'protocolo',
+    'turma', 'id_publico', 'modulo_id', 'status_modulo', 'protocolo',
     'iniciado_em', 'concluido_em', 'questoes_respondidas', 'questoes_avaliadas',
     'questoes_excecao', 'acerto_direto', 'aprendizagem_mediada', 'recuo_sob_pressao',
     'nota_modulo', 'nota_parcial',
   ];
   const rows = dados.linhas.map((l) => [
-    l.turma, l.codigo_hash, l.modulo_id, l.status_modulo, l.protocolo,
+    l.turma, l.id_publico, l.modulo_id, l.status_modulo, l.protocolo,
     l.iniciado_em, l.concluido_em, l.questoes_respondidas, l.questoes_avaliadas,
     l.questoes_excecao, l.acerto_direto, l.aprendizagem_mediada, l.recuo_sob_pressao,
     fmtNum(l.nota_modulo), fmtNum(l.nota_parcial),

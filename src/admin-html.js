@@ -1226,8 +1226,11 @@ $('#fGerarCod').onsubmit = async (e) => {
       body: JSON.stringify({ turma, codigos: pares.map((p) => p.hash), forcar }),
     });
     const slug = turma.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const linhas = ['codigo,hash_sha256,turma,email_classroom,nome_aluno']
-      .concat(pares.map((p) => [csvCellLocal(p.cod), p.hash, csvCellLocal(turma), '', ''].join(',')));
+    const linhas = ['id_publico,codigo,turma,email_classroom,nome_aluno']
+      .concat(pares.map((p) => {
+        const criado = (r.criados || []).find((c) => c.hash === p.hash);
+        return [csvCellLocal(criado?.id_publico || ''), csvCellLocal(p.cod), csvCellLocal(turma), '', ''].join(',');
+      }));
     baixarArquivo('mapa-privado-' + slug + '.csv', '\\uFEFF' + linhas.join('\\r\\n'));
 
     setMsg($('#codMsg'), r.aviso ? 'warn' : 'ok',

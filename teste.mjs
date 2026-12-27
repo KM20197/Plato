@@ -242,7 +242,7 @@ const rCsvMod = await fetch(`${BASE}/api/admin/exportar/notas?formato=modulo&mod
 const csvBytes = new Uint8Array(await rCsvMod.arrayBuffer());
 const temBom = csvBytes[0] === 0xEF && csvBytes[1] === 0xBB && csvBytes[2] === 0xBF;
 const csvMod = new TextDecoder('utf-8', { ignoreBOM: true }).decode(csvBytes);
-checar('CSV por módulo tem BOM UTF-8 e cabeçalho esperado', rCsvMod.status === 200 && temBom && csvMod.startsWith('\uFEFFturma,codigo_hash,modulo_id'));
+checar('CSV por módulo tem BOM UTF-8, id_publico e não expõe codigo_hash', rCsvMod.status === 200 && temBom && csvMod.startsWith('\uFEFFturma,id_publico,modulo_id') && !csvMod.includes('codigo_hash'));
 
 const rCsvMat = await fetch(`${BASE}/api/admin/exportar/notas?formato=matriz&sep=ponto_virgula`, { headers: ADMIN });
 const csvMat = await rCsvMat.text();
