@@ -541,19 +541,32 @@ async function listarModulos(db, sessao) {
   ).bind(sessao.hash, sessao.hash).all();
 
   return resposta(200, {
-    modulos: results.map((m) => ({
-      id: m.id,
-      titulo: m.titulo,
-      abre_em: m.abre_em,
-      fecha_em: m.fecha_em,
-      duracao_min: m.duracao_min,
-      aberto: estaAberto(m, agora),
-      iniciado: Boolean(m.iniciado_em),
-      concluido: Boolean(m.concluido_em),
-      protocolo: m.protocolo,
-      respondidas: m.respondidas,
-      total_questoes: m.total_questoes,
-    })),
+    modulos: results.map((m) => {
+      const fechaMs = m.fecha_em ? Date.parse(m.fecha_em) : null;
+      const liberacaoMs = fechaMs !== null ? fechaMs + TOLERANCIA_REPLICA_MS : null;
+      const liberado = liberacaoMs !== null && agora >= liberacaoMs;
+      const expiraIndMs = m.iniciado_em
+        ? Math.min(Date.parse(m.iniciado_em) + Number(m.duracao_min || 50) * 60 * 1000, fechaMs ?? Infinity)
+        : null;
+      const tempoEsgotado = expiraIndMs !== null && agora > expiraIndMs + TOLERANCIA_REPLICA_MS;
+      return {
+        id: m.id,
+        titulo: m.titulo,
+        abre_em: m.abre_em,
+        fecha_em: m.fecha_em,
+        liberacao_em: liberacaoMs !== null ? new Date(liberacaoMs).toISOString() : null,
+        duracao_min: m.duracao_min,
+        aberto: estaAberto(m, agora),
+        iniciado: Boolean(m.iniciado_em),
+        concluido: Boolean(m.concluido_em),
+        tempo_esgotado: tempoEsgotado,
+        liberado,
+        pode_ver_resultado: Boolean(m.concluido_em || tempoEsgotado || liberado),
+        protocolo: m.protocolo,
+        respondidas: m.respondidas,
+        total_questoes: m.total_questoes,
+      };
+    }),
   });
 }
 
@@ -823,12 +836,22 @@ async function consultarResultado(db, sessao, moduloId) {
   const ses = await db.prepare(
     'SELECT * FROM sessoes_modulo WHERE codigo_hash = ? AND modulo_id = ? AND versao = ?'
   ).bind(sessao.hash, m.id, m.versao).first();
-  if (!ses?.concluido_em) return resposta(403, { erro: 'Módulo ainda não concluído.' });
 
   const agora = Date.now();
-  const prazoEncerrado = Boolean(m.fecha_em && agora >= Date.parse(m.fecha_em));
+  const fechaMs = m.fecha_em ? Date.parse(m.fecha_em) : null;
+  const liberacaoMs = fechaMs !== null ? fechaMs + TOLERANCIA_REPLICA_MS : null;
+  const liberacaoIso = liberacaoMs !== null ? new Date(liberacaoMs).toISOString() : null;
+  const prazoEncerrado = liberacaoMs !== null && agora >= liberacaoMs;
+  const expiraIndMs = ses?.iniciado_em
+    ? Math.min(Date.parse(ses.iniciado_em) + Number(m.duracao_min || 50) * 60 * 1000, fechaMs ?? Infinity)
+    : null;
+  const tempoIndEsgotado = expiraIndMs !== null && agora > expiraIndMs + TOLERANCIA_REPLICA_MS;
 
-  // Item 1: Antes de fecha_em, NENHUMA rota do aluno devolve nota, pontos, níveis, trechos, trajetória, gabarito, feedback ou observação.
+  if (!prazoEncerrado && !ses?.concluido_em && !tempoIndEsgotado) {
+    return resposta(403, { erro: 'Módulo ainda não concluído.' });
+  }
+
+  // Antes da liberação, NENHUMA rota do aluno devolve nota, pontos, níveis, trechos, trajetória, gabarito, feedback ou observação.
   if (!prazoEncerrado) {
     const { n: totalQ } = await db.prepare('SELECT COUNT(*) AS n FROM questoes WHERE modulo_id = ? AND versao = ?').bind(m.id, m.versao).first();
     const { n: respQ } = await db.prepare(
@@ -838,11 +861,12 @@ async function consultarResultado(db, sessao, moduloId) {
     return resposta(200, {
       liberado: false,
       titulo: m.titulo,
-      protocolo: ses.protocolo,
+      protocolo: ses?.protocolo || null,
       respondidas: Number(respQ || 0),
       total_questoes: Number(totalQ || 0),
       fecha_em: m.fecha_em || null,
-      libera_em: m.fecha_em || null,
+      liberacao_em: liberacaoIso,
+      libera_em: liberacaoIso,
       mensagem: m.fecha_em
         ? 'Envio confirmado. Notas, rubrica, feedback e gabarito serão liberados após o encerramento do prazo.'
         : 'Envio confirmado. Aguardando definição de prazo pelo docente para liberação de notas e gabarito.',
@@ -851,48 +875,79 @@ async function consultarResultado(db, sessao, moduloId) {
 
   const gabaritoLiberado = true;
 
+  // Busca TODAS as questões do módulo (inclusive sem sessão ou sem réplica enviada)
   const { results } = await db.prepare(
-    `SELECT t.id AS tentativa_id, t.questao_id, t.escolha_inicial, t.escolha_final, t.situacao,
-            q.justificativa_esperada,
+    `SELECT q.id AS questao_id, q.ordem, q.justificativa_esperada,
+            t.id AS tentativa_id, t.escolha_inicial, t.escolha_final, t.situacao,
             ai.valor AS valor_inicial, af.valor AS valor_final,
             ac.texto AS texto_correto,
             av.nota, av.niveis_sugeridos, av.niveis_validados, av.publicado_em, av.validado_em, av.contestacao,
             av.resposta_docente, av.feedback_formativo
-     FROM tentativas t
-     JOIN questoes q ON q.id = t.questao_id
-     JOIN alternativas ai ON ai.questao_id = t.questao_id AND ai.letra = t.escolha_inicial
-     JOIN alternativas af ON af.questao_id = t.questao_id AND af.letra = t.escolha_final
-     LEFT JOIN alternativas ac ON ac.questao_id = t.questao_id AND ac.valor = 100
+     FROM questoes q
+     LEFT JOIN tentativas t ON t.questao_id = q.id AND t.codigo_hash = ?
+     LEFT JOIN alternativas ai ON ai.questao_id = q.id AND ai.letra = t.escolha_inicial
+     LEFT JOIN alternativas af ON af.questao_id = q.id AND af.letra = t.escolha_final
+     LEFT JOIN alternativas ac ON ac.questao_id = q.id AND ac.valor = 100
      LEFT JOIN avaliacoes av ON av.tentativa_id = t.id
-     WHERE t.codigo_hash = ? AND q.modulo_id = ? AND q.versao = ?
+     WHERE q.modulo_id = ? AND q.versao = ?
      ORDER BY q.ordem ASC`
   ).bind(sessao.hash, m.id, m.versao).all();
 
-  const pendentes = results.filter((r) => r.situacao === 'pendente').length;
-  const todasAvaliadas = results.length > 0 && results.every((r) => r.nota !== null && ['publicada', 'validada'].includes(r.situacao));
-  if (!todasAvaliadas) {
+  const entregues = results.filter((r) => r.tentativa_id && r.situacao !== 'confronto');
+  const pendentes = entregues.filter((r) => r.situacao === 'pendente').length;
+  const emRevisao = entregues.filter((r) => r.nota === null || !['publicada', 'validada'].includes(r.situacao)).length;
+  if (emRevisao > 0) {
     return resposta(200, {
       liberado: false,
+      status: 'em_avaliacao',
       titulo: m.titulo,
-      protocolo: ses.protocolo,
-      respondidas: results.length,
+      protocolo: ses?.protocolo || null,
+      respondidas: entregues.length,
       total_questoes: results.length,
       fecha_em: m.fecha_em,
-      libera_em: m.fecha_em,
+      liberacao_em: liberacaoIso,
+      libera_em: liberacaoIso,
       mensagem: pendentes > 0
         ? 'Suas respostas ainda estão em avaliação. Volte em breve.'
         : 'Suas justificativas estão em revisão docente. Volte em breve.',
     });
   }
 
-  const notaModulo = Math.round((results.reduce((acc, r) => acc + Number(r.nota), 0) / results.length) * 10) / 10;
+  const somaNotas = results.reduce((acc, r) => {
+    const concluida = r.tentativa_id && r.situacao !== 'confronto' && r.nota !== null;
+    return acc + (concluida ? Number(r.nota) : 0);
+  }, 0);
+  const notaModulo = results.length ? Math.round((somaNotas / results.length) * 10) / 10 : 0;
+
   const itens = results.map((r) => {
+    const respondida = Boolean(r.tentativa_id && r.situacao !== 'confronto');
+    if (!respondida) {
+      return {
+        tentativa_id: null,
+        nota: 0,
+        sem_resposta: true,
+        trajetoria: 'Sem réplica enviada (nota 0)',
+        revisado_docente: false,
+        pontos_escolha: 0,
+        pontos_justificativa: 0,
+        criterios: [],
+        feedback_formativo: 'Questão não finalizada dentro do prazo.',
+        contestacao: null,
+        resposta_docente: null,
+        pode_contestar: false,
+        gabarito: {
+          texto_correto: r.texto_correto || '',
+          justificativa_esperada: r.justificativa_esperada || '',
+        },
+      };
+    }
+
     let trajetoria = 'Decisão mantida';
     if (r.valor_inicial === 100 && r.valor_final === 100) trajetoria = 'Acerto direto (manteve sob confronto)';
     else if (r.valor_inicial < 100 && r.valor_final > r.valor_inicial) trajetoria = 'Aprendizagem mediada (aprimorou após confronto)';
     else if (r.valor_inicial === 100 && r.valor_final < 100) trajetoria = 'Recuo sob pressão (alterou acerto inicial)';
 
-    const baseDatas = [m.fecha_em, r.publicado_em, r.validado_em].filter(Boolean).map((d) => Date.parse(d));
+    const baseDatas = [liberacaoIso, r.publicado_em, r.validado_em].filter(Boolean).map((d) => Date.parse(d));
     const refMs = baseDatas.length ? Math.max(...baseDatas) : null;
     const podeContestar = refMs !== null && !r.contestacao && (agora - refMs <= JANELA_CONTESTACAO_MS);
     let pontosEscolha = null;
@@ -955,8 +1010,9 @@ async function consultarResultado(db, sessao, moduloId) {
     liberado: true,
     gabarito_liberado: gabaritoLiberado,
     fecha_em: m.fecha_em,
+    liberacao_em: liberacaoIso,
     titulo: m.titulo,
-    protocolo: ses.protocolo,
+    protocolo: ses?.protocolo || null,
     nota_modulo: notaModulo,
     itens,
   });

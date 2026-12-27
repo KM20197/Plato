@@ -254,8 +254,8 @@ async function renderModulos() {
         <p class="muted" style="margin:6px 0">Prazo geral: \${prazo} · Janela individual após iniciar: \${m.duracao_min} min</p>
         \${m.protocolo ? '<p class="muted">Protocolo de entrega: <strong>' + esc(m.protocolo) + '</strong></p>' : ''}
         <div class="row">
-          \${(!m.concluido && m.aberto) ? '<button data-iniciar="' + esc(m.id) + '">' + (m.iniciado ? 'Continuar módulo' : 'Iniciar módulo') + '</button>' : ''}
-          \${m.concluido ? '<button class="sec" data-res="' + esc(m.id) + '">Ver protocolo / resultado</button>' : ''}
+          \${(!m.concluido && m.aberto && !m.tempo_esgotado) ? '<button data-iniciar="' + esc(m.id) + '">' + (m.iniciado ? 'Continuar módulo' : 'Iniciar módulo') + '</button>' : ''}
+          \${(m.concluido || m.pode_ver_resultado) ? '<button class="sec" data-res="' + esc(m.id) + '">Ver protocolo / resultado</button>' : ''}
         </div>
       </article>\`;
     }).join('');
