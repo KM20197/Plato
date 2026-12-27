@@ -1667,7 +1667,7 @@ async function regenerarAlunoUI(idPublico, turma) {
     });
     regenCsvAtual = {
       nome: 'novo-codigo-' + idPublico + '.csv',
-      conteudo: '\uFEFFID Público,Turma,Novo Código\r\n' + [csvCellLocal(idPublico), csvCellLocal(turma), csvCellLocal(novoCodigo)].join(','),
+      conteudo: '\\uFEFFID Público,Turma,Novo Código\\r\\n' + [csvCellLocal(idPublico), csvCellLocal(turma), csvCellLocal(novoCodigo)].join(','),
     };
     $('#regenCodConteudo').textContent = idPublico + ' -> ' + novoCodigo;
     $('#modalRegenCod').classList.remove('hide');
@@ -1693,7 +1693,7 @@ async function regenerarTurmaUI(turma) {
       .concat(pares.map((p) => [csvCellLocal(p.id_publico), csvCellLocal(p.nome), csvCellLocal(p.email), csvCellLocal(p.cod), csvCellLocal(turma)].join(',')));
     regenCsvAtual = {
       nome: 'novos-codigos-' + turma.replace(/[^a-zA-Z0-9_-]/g, '_') + '.csv',
-      conteudo: '\uFEFF' + linhas.join('\r\n'),
+      conteudo: '\\uFEFF' + linhas.join('\\r\\n'),
     };
     $('#regenCodConteudo').textContent = pares.length + ' código(s) regenerado(s) para "' + turma + '". Baixe o CSV agora.';
     $('#modalRegenCod').classList.remove('hide');
@@ -1764,7 +1764,7 @@ $('#btnEditTxtSalvar').addEventListener('click', async () => {
     await carregarResumo();
   } catch (err) {
     if (err.message && err.message.includes('referências a letras')) {
-      if (confirm(err.message + '\n\nDeseja confirmar os avisos e salvar mesmo assim?')) {
+      if (confirm(err.message + '\\n\\nDeseja confirmar os avisos e salvar mesmo assim?')) {
         try {
           await api('/api/admin/modulos/' + encodeURIComponent(editModAtual.id) + '/textos', {
             method: 'PATCH', body: JSON.stringify({ ...payload, confirmar_avisos: true }),
