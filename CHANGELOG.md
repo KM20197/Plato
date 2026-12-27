@@ -3,6 +3,29 @@
 Todas as mudanças relevantes deste projeto são documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o versionamento segue [Semantic Versioning](https://semver.org/).
 
+## [1.1.1] — 2026-12-27
+### Adicionado
+- Controles completos de calibração cega no `/admin` (seleção de módulo, **Gerar nova amostra**, **Baixar novamente**, download separado de CSV docente cego e chave da IA) com `conceitos_chave` e `justificativa_esperada`.
+- Interface no `/admin` para **Regenerar código** (por aluno e por turma, gerando no navegador e exibindo uma única vez + CSV) e **Editar textos** do módulo com confirmação de avisos de letras.
+- Migração `migrations/0005_v111.sql` para normalização segura de datas (`strftime` preservando valores não interpretáveis).
+
+### Alterado
+- Regra única de nota e média (`calcularStatusENotaModulo`, `calcularMediaConsolidada`, `carregarMatrizNotas`) com no máximo 4 consultas SQL na matriz e no JSON.
+- `liberacao_em = fecha_em + 60 s` aplicada a notas, gabarito, contestação e média; `/resultado` passa a responder `200` após liberação mesmo para quem não concluiu (0 sobre o total do módulo).
+- `codigo_hash` substituído por `id_publico` em todos os CSVs e JSON; `hash_sha256` removido do CSV de distribuição.
+- Publicação exige fuso explícito (`Z` ou `±HH:MM`) e grava `abre_em`/`fecha_em` em ISO UTC.
+- Aviso LGPD explicita leitura por IA, publicação automática sem alerta e contestação; `/api/privacidade` e avaliador compartilham `geminiPermitido(env)`.
+- Confronto passa à reserva no menor valor entre `LIMITE_CONFRONTO_NEURONS` e 85% de `LIMITE_TOTAL_NEURONS`.
+
+### Corrigido
+- Exceções de cota/serviço da IA (`erro_servico`) não incrementam `tentativas_ia`, liberam o lock, registram o último erro e interrompem o lote.
+- Módulo arquivado bloqueia iniciar, escolha inicial e réplica (mantendo resultados visíveis).
+- Contestação conta como aberta quando `validado_em` é nulo ou anterior a `contestado_em`.
+- Regeneração por turma rejeita o lote inteiro se qualquer `id_publico` não pertencer à turma.
+
+### Removido
+- Rota/opção legada `formato=calibracao` e modo de arquivo único de `scripts/calcular-kappa.mjs`.
+
 ## [1.1.0] — 2026-12-25
 DOI Zenodo da versão `1.1.0`: [`10.5281/zenodo.25632799`](https://doi.org/10.5281/zenodo.25632799) (DOI conceitual: [`10.5281/zenodo.25611510`](https://doi.org/10.5281/zenodo.25611510)).
 
