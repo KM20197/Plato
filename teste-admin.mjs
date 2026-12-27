@@ -232,6 +232,17 @@ caso('liberacao_em adiciona 60 s a fecha_em e nota não libera antes da tolerân
   assert.equal(depois.nota_modulo, 0);
 });
 
+caso('módulo aberto com fuso -03:00 não entra na média', () => {
+  // 2026-12-27T10:00:00-03:00 == 2026-12-27T13:00:00.000Z
+  const fechaBr = '2026-12-27T10:00:00-03:00';
+  const agoraAntesUtc = Date.parse('2026-12-27T12:30:00.000Z');
+  const st = calcularStatusENotaModulo({
+    totalQuestoes: 5, respondidas: 0, avaliadas: 0, fechaEm: fechaBr, agoraMs: agoraAntesUtc,
+  });
+  assert.equal(st.modulo_liberado, false);
+  assert.equal(st.nota_modulo, null);
+});
+
 await Promise.all(pendentes);
 console.log('falhas (teste-admin):', falhas);
 if (falhas > 0) process.exit(1);

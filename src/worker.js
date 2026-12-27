@@ -446,16 +446,20 @@ function detectarAvisosLetras(d) {
   return avisos;
 }
 
+const REGEX_ISO_COM_FUSO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/;
+
 function validarModulo(d) {
   const erros = [];
   const texto = (v, max) => typeof v === 'string' && v.trim() !== '' && v.length <= max;
   if (!/^[a-z0-9-]{1,40}$/.test(d?.modulo?.id ?? '')) erros.push('Id do módulo: use minúsculas, números e hífen.');
   if (!texto(d?.modulo?.titulo, 120)) erros.push('Título do módulo ausente.');
   const { abre_em: a1, fecha_em: f1, duracao_min: dur } = d?.modulo ?? {};
-  if (!f1 || typeof f1 !== 'string' || Number.isNaN(Date.parse(f1))) {
-    erros.push('fecha_em é obrigatório e deve ser uma data ISO válida.');
+  if (!f1 || typeof f1 !== 'string' || !REGEX_ISO_COM_FUSO.test(f1.trim()) || Number.isNaN(Date.parse(f1))) {
+    erros.push('fecha_em é obrigatório e deve estar em ISO 8601 com fuso explícito (Z ou ±HH:MM).');
   }
-  if (a1 && Number.isNaN(Date.parse(a1))) erros.push('abre_em inválida.');
+  if (a1 && (typeof a1 !== 'string' || !REGEX_ISO_COM_FUSO.test(a1.trim()) || Number.isNaN(Date.parse(a1)))) {
+    erros.push('abre_em deve estar em ISO 8601 com fuso explícito (Z ou ±HH:MM).');
+  }
   if (a1 && f1 && !Number.isNaN(Date.parse(a1)) && !Number.isNaN(Date.parse(f1)) && Date.parse(f1) <= Date.parse(a1)) {
     erros.push('fecha_em deve ser posterior a abre_em.');
   }
@@ -500,10 +504,12 @@ async function publicarModulo(db, { modulo, questoes }) {
   if (usado) return resposta(409, { erro: 'O módulo já tem respostas. Publique com outro id.' });
   const versao = v + 1;
   const duracao = Number.isInteger(modulo.duracao_min) ? modulo.duracao_min : 50;
+  const abreUtc = modulo.abre_em ? new Date(modulo.abre_em).toISOString() : null;
+  const fechaUtc = modulo.fecha_em ? new Date(modulo.fecha_em).toISOString() : null;
   const cmds = [
     db.prepare('UPDATE modulos SET ativo = 0 WHERE id = ?').bind(modulo.id),
     db.prepare('INSERT INTO modulos (id, versao, titulo, abre_em, fecha_em, duracao_min, ativo) VALUES (?,?,?,?,?,?,1)')
-      .bind(modulo.id, versao, modulo.titulo.trim(), modulo.abre_em || null, modulo.fecha_em || null, duracao),
+      .bind(modulo.id, versao, modulo.titulo.trim(), abreUtc, fechaUtc, duracao),
   ];
   for (let idx = 0; idx < questoes.length; idx++) {
     const q = questoes[idx];
