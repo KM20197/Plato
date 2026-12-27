@@ -206,7 +206,7 @@ export const ADMIN_HTML = `<!doctype html>
         <h3 style="margin-top:0">Capacidade do semestre</h3>
         <div id="limitesInfo"></div>
         <div class="scroll-x" style="margin-top:10px">
-          <table id="tblTurmas"><thead><tr><th>Turma</th><th>Códigos cadastrados</th><th>Sessões iniciadas</th><th>Sessões concluídas</th><th>Tentativas</th></tr></thead><tbody></tbody></table>
+          <table id="tblTurmas"><thead><tr><th>Turma</th><th>Códigos cadastrados</th><th>Sessões iniciadas</th><th>Sessões concluídas</th><th>Tentativas</th><th>Ações</th></tr></thead><tbody></tbody></table>
         </div>
       </div>
 
@@ -369,6 +369,30 @@ export const ADMIN_HTML = `<!doctype html>
       </div>
       <div id="lgpdModalMsg"></div>
     </div>
+  </div>
+</div>
+<div id="modalEditarTextos" class="modal-bg hide" role="dialog" aria-modal="true" aria-labelledby="editTxtTitulo">
+  <div class="modal-box" style="max-width:720px;max-height:90vh;overflow-y:auto;text-align:left">
+    <div class="row" style="margin-bottom:8px">
+      <h3 id="editTxtTitulo" style="margin:0">Editar textos do módulo</h3>
+      <button id="btnEditTxtFechar" class="sec" type="button" style="padding:4px 10px">Fechar</button>
+    </div>
+    <div id="editTxtBody"></div>
+    <div id="editTxtMsg" style="margin:8px 0"></div>
+    <div class="row-left">
+      <button id="btnEditTxtSalvar" type="button">Salvar textos</button>
+    </div>
+  </div>
+</div>
+<div id="modalRegenCod" class="modal-bg hide" role="dialog" aria-modal="true" aria-labelledby="regenCodTitulo">
+  <div class="modal-box" style="max-width:460px;text-align:left">
+    <div class="row" style="margin-bottom:8px">
+      <h3 id="regenCodTitulo" style="margin:0">Novo código de acesso (exibido uma vez)</h3>
+      <button id="btnRegenFechar" class="sec" type="button" style="padding:4px 10px">Fechar</button>
+    </div>
+    <p class="muted" style="margin-top:0">Guarde ou envie ao estudante agora. Apenas o hash SHA-256 foi salvo no servidor.</p>
+    <div id="regenCodConteudo" class="mono" style="padding:10px;border:1px solid var(--bd);border-radius:8px;background:#f8fafc;margin-bottom:10px"></div>
+    <button id="btnRegenBaixarCsv" class="teal" type="button">Baixar CSV</button>
   </div>
 </div>
 <script>
@@ -654,6 +678,7 @@ function renderResumo(d) {
         <td>\${m.media_nota !== null && m.media_nota !== undefined ? Number(m.media_nota).toFixed(1) : '—'}</td>
         <td>\${m.confrontos_ia ?? 0} / \${m.confrontos_reserva ?? 0}\${m.modo_economico ? ' <span class="badge warn">Econ.</span>' : ''}</td>
         <td><button type="button" class="sec" data-qr-mod="\${esc(m.id)}" data-qr-tit="\${esc(m.titulo)}" style="padding:5px 9px;font-size:.82rem">QR Code</button>
+          <button type="button" class="sec" data-edit-txt="\${esc(m.id)}" style="padding:5px 9px;font-size:.82rem;margin-left:4px">Editar textos</button>
           <button type="button" class="sec" data-eco-mod="\${esc(m.id)}" data-eco-atual="\${m.modo_economico ? '1' : '0'}" style="padding:5px 9px;font-size:.82rem;margin-left:4px">\${m.modo_economico ? 'Desativar Econ.' : 'Modo Econ.'}</button>
           <button type="button" class="sec" data-arq-mod="\${esc(m.id)}" data-arq-atual="\${m.arquivado ? '1' : '0'}" style="padding:5px 9px;font-size:.82rem;margin-left:4px">\${m.arquivado ? 'Desarquivar' : 'Arquivar'}</button></td>
       </tr>\`).join('')
@@ -708,6 +733,9 @@ function renderResumo(d) {
   tbM.querySelectorAll('[data-qr-mod]').forEach((b) => {
     b.onclick = () => abrirQrModal(b.dataset.qrMod, b.dataset.qrTit);
   });
+  tbM.querySelectorAll('[data-edit-txt]').forEach((b) => {
+    b.onclick = () => abrirModalEditarTextos(b.dataset.editTxt);
+  });
 
   const limPct = Math.min(100, Math.round((d.limites.total_codigos_semestre / Math.max(1, d.limites.max_alunos_semestre)) * 100));
   $('#limitesInfo').innerHTML = \`
@@ -722,8 +750,12 @@ function renderResumo(d) {
         <td>\${t.sessoes_iniciadas}</td>
         <td>\${t.sessoes_concluidas}</td>
         <td>\${t.total_tentativas}</td>
+        <td><button type="button" class="sec" data-regen-turma="\${esc(t.turma)}" style="padding:4px 9px;font-size:.8rem">Regenerar códigos</button></td>
       </tr>\`).join('')
-    : '<tr><td colspan="5" class="muted">Nenhuma turma cadastrada ainda.</td></tr>';
+    : '<tr><td colspan="6" class="muted">Nenhuma turma cadastrada ainda.</td></tr>';
+  tbT.querySelectorAll('[data-regen-turma]').forEach((b) => {
+    b.onclick = () => regenerarTurmaUI(b.dataset.regenTurma);
+  });
 }
 
 $('#btnProcessarFila').onclick = async () => {
@@ -1066,6 +1098,7 @@ async function carregarRevisao() {
         ? '<button type="button" class="sec" data-rep-cod="' + esc(g.codigo) + '" style="padding:4px 9px;font-size:.82rem">Reprocessar IA (' + g.elegiveisIA.length + ')</button>'
         : '';
       const acaoEdit = '<button type="button" class="sec" data-edit-cod="' + esc(g.codigo) + '" data-edit-nome="' + esc(g.nome_aluno) + '" data-edit-email="' + esc(g.email_aluno) + '" style="padding:4px 8px;font-size:.8rem;margin-left:4px">Editar</button>';
+      const acaoRegen = '<button type="button" class="sec" data-regen-cod="' + esc(g.codigo) + '" data-regen-turma="' + esc(g.turma) + '" style="padding:4px 8px;font-size:.8rem;margin-left:4px">Regenerar código</button>';
       const acaoDel = '<button type="button" class="danger" data-del-cod="' + esc(g.codigo) + '" style="padding:4px 8px;font-size:.8rem;margin-left:4px">Excluir</button>';
       return \`<tr>
         <td><button type="button" class="sec" data-sel-cod="\${esc(g.codigo)}" style="padding:5px 10px;font-size:.84rem"><span class="mono">\${esc(g.codigo)}</span></button></td>
@@ -1074,7 +1107,7 @@ async function carregarRevisao() {
         <td>\${g.excecoes}</td>
         <td>\${g.contestacoes}</td>
         <td>\${statusBadge}</td>
-        <td>\${acaoIA}\${acaoEdit}\${acaoDel}</td>
+        <td>\${acaoIA}\${acaoEdit}\${acaoRegen}\${acaoDel}</td>
       </tr>\`;
     }).join('');
 
@@ -1094,6 +1127,9 @@ async function carregarRevisao() {
       };
     });
 
+    tbody.querySelectorAll('[data-regen-cod]').forEach((b) => {
+      b.onclick = () => regenerarAlunoUI(b.dataset.regenCod, b.dataset.regenTurma);
+    });
     tbody.querySelectorAll('[data-del-cod]').forEach((b) => {
       b.onclick = async () => {
         const cod = b.dataset.delCod;
@@ -1611,6 +1647,129 @@ $('#btnSalvarFimSem').addEventListener('click', async () => {
   } catch (err) {
     msg.className = 'msg-err';
     msg.textContent = err.message;
+  }
+});
+
+let regenCsvAtual = { nome: '', conteudo: '' };
+async function regenerarAlunoUI(idPublico, turma) {
+  if (!confirm('Regenerar o código de acesso de ' + idPublico + '? As sessões abertas do código antigo serão encerradas.')) return;
+  try {
+    const novoCodigo = 'PLT-' + blocoAleatorio(8);
+    const hashAcesso = await sha256HexBrowser(novoCodigo);
+    await api('/api/admin/alunos/' + encodeURIComponent(idPublico) + '/regenerar-codigo', {
+      method: 'POST', body: JSON.stringify({ hash_acesso: hashAcesso }),
+    });
+    regenCsvAtual = {
+      nome: 'novo-codigo-' + idPublico + '.csv',
+      conteudo: '\uFEFFID Público,Turma,Novo Código\r\n' + [csvCellLocal(idPublico), csvCellLocal(turma), csvCellLocal(novoCodigo)].join(','),
+    };
+    $('#regenCodConteudo').textContent = idPublico + ' -> ' + novoCodigo;
+    $('#modalRegenCod').classList.remove('hide');
+  } catch (err) { alert(err.message); }
+}
+
+async function regenerarTurmaUI(turma) {
+  if (!confirm('Regenerar os códigos de acesso de TODA a turma "' + turma + '"? As sessões abertas serão encerradas.')) return;
+  try {
+    const { alunos } = await api('/api/admin/turmas/' + encodeURIComponent(turma) + '/alunos');
+    if (!alunos.length) { alert('Nenhum estudante encontrado nessa turma.'); return; }
+    const pares = [];
+    for (const al of alunos) {
+      const cod = 'PLT-' + blocoAleatorio(8);
+      const h = await sha256HexBrowser(cod);
+      pares.push({ id_publico: al.id_publico, nome: al.nome_aluno || '', email: al.email_aluno || '', cod, hash_acesso: h });
+    }
+    await api('/api/admin/turmas/' + encodeURIComponent(turma) + '/regenerar-codigos', {
+      method: 'POST',
+      body: JSON.stringify({ alunos: pares.map((p) => ({ id_publico: p.id_publico, hash_acesso: p.hash_acesso })) }),
+    });
+    const linhas = ['ID Público,Nome,E-mail,Novo Código,Turma']
+      .concat(pares.map((p) => [csvCellLocal(p.id_publico), csvCellLocal(p.nome), csvCellLocal(p.email), csvCellLocal(p.cod), csvCellLocal(turma)].join(',')));
+    regenCsvAtual = {
+      nome: 'novos-codigos-' + turma.replace(/[^a-zA-Z0-9_-]/g, '_') + '.csv',
+      conteudo: '\uFEFF' + linhas.join('\r\n'),
+    };
+    $('#regenCodConteudo').textContent = pares.length + ' código(s) regenerado(s) para "' + turma + '". Baixe o CSV agora.';
+    $('#modalRegenCod').classList.remove('hide');
+  } catch (err) { alert(err.message); }
+}
+$('#btnRegenFechar').addEventListener('click', () => {
+  $('#modalRegenCod').classList.add('hide');
+  $('#regenCodConteudo').textContent = '';
+});
+$('#btnRegenBaixarCsv').addEventListener('click', () => {
+  if (regenCsvAtual.conteudo) baixarArquivo(regenCsvAtual.nome, regenCsvAtual.conteudo, 'text/csv;charset=utf-8');
+});
+
+let editModAtual = null;
+async function abrirModalEditarTextos(modId) {
+  try {
+    const d = await api('/api/admin/modulos/' + encodeURIComponent(modId) + '/textos');
+    editModAtual = d;
+    $('#editTxtTitulo').textContent = 'Editar textos · ' + d.id;
+    let html = '<label><strong>Título do módulo</strong><br><input id="etTitulo" type="text" style="width:100%" value="' + esc(d.titulo) + '"></label>';
+    for (const q of d.questoes) {
+      html += '<div class="card" style="margin:10px 0;padding:12px" data-et-qid="' + esc(q.id) + '">'
+        + '<strong>Questão ' + q.ordem + '</strong>'
+        + '<label style="display:block;margin-top:6px">Enunciado<textarea class="et-enun" style="width:100%;min-height:60px">' + esc(q.enunciado) + '</textarea></label>'
+        + '<label style="display:block;margin-top:6px">Conceitos-chave<input class="et-conc" type="text" style="width:100%" value="' + esc(q.conceitos_chave) + '"></label>'
+        + '<label style="display:block;margin-top:6px">Justificativa esperada<textarea class="et-just" style="width:100%;min-height:55px">' + esc(q.justificativa_esperada) + '</textarea></label>';
+      for (const [letra, alt] of Object.entries(q.alternativas)) {
+        html += '<div style="margin-top:6px;padding-left:8px;border-left:2px solid var(--bd)" data-et-letra="' + esc(letra) + '">'
+          + '<small class="muted">Alt. ' + esc(letra) + ' (valor ' + alt.valor + ')</small>'
+          + '<input class="et-alt-txt" type="text" style="width:100%;margin-top:2px" value="' + esc(alt.texto) + '">'
+          + '<input class="et-alt-conf" type="text" style="width:100%;margin-top:2px" value="' + esc(alt.confronto) + '">'
+          + '</div>';
+      }
+      html += '</div>';
+    }
+    $('#editTxtBody').innerHTML = html;
+    setMsg($('#editTxtMsg'), '', '');
+    $('#modalEditarTextos').classList.remove('hide');
+  } catch (err) { alert(err.message); }
+}
+$('#btnEditTxtFechar').addEventListener('click', () => $('#modalEditarTextos').classList.add('hide'));
+$('#btnEditTxtSalvar').addEventListener('click', async () => {
+  if (!editModAtual) return;
+  const payload = {
+    titulo: $('#etTitulo').value.trim(),
+    questoes: [...$('#editTxtBody').querySelectorAll('[data-et-qid]')].map((el) => {
+      const alts = {};
+      el.querySelectorAll('[data-et-letra]').forEach((ael) => {
+        alts[ael.dataset.etLetra] = {
+          texto: ael.querySelector('.et-alt-txt').value.trim(),
+          confronto: ael.querySelector('.et-alt-conf').value.trim(),
+        };
+      });
+      return {
+        id: el.dataset.etQid,
+        enunciado: el.querySelector('.et-enun').value.trim(),
+        conceitos_chave: el.querySelector('.et-conc').value.trim(),
+        justificativa_esperada: el.querySelector('.et-just').value.trim(),
+        alternativas: alts,
+      };
+    }),
+  };
+  try {
+    await api('/api/admin/modulos/' + encodeURIComponent(editModAtual.id) + '/textos', {
+      method: 'PATCH', body: JSON.stringify(payload),
+    });
+    setMsg($('#editTxtMsg'), 'ok', 'Textos salvos com sucesso.');
+    await carregarResumo();
+  } catch (err) {
+    if (err.message && err.message.includes('referências a letras')) {
+      if (confirm(err.message + '\n\nDeseja confirmar os avisos e salvar mesmo assim?')) {
+        try {
+          await api('/api/admin/modulos/' + encodeURIComponent(editModAtual.id) + '/textos', {
+            method: 'PATCH', body: JSON.stringify({ ...payload, confirmar_avisos: true }),
+          });
+          setMsg($('#editTxtMsg'), 'ok', 'Textos salvos com confirmação de avisos.');
+          await carregarResumo();
+        } catch (err2) { setMsg($('#editTxtMsg'), 'err', err2.message); }
+      }
+    } else {
+      setMsg($('#editTxtMsg'), 'err', err.message);
+    }
   }
 });
 

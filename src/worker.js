@@ -16,9 +16,11 @@ import {
   exportarNotasCsv,
   exportarNotasJson,
   gerarLoteCalibracao,
+  listarAlunosTurma,
   listarExcecoes,
   obterResumoPainel,
   obterStatusLgpdAsync,
+  obterTextosModulo,
   regenerarCodigoAluno,
   regenerarCodigosTurma,
   salvarFimSemestre,
@@ -320,6 +322,8 @@ export default {
       }
       const mRegAl = /^\/api\/admin\/alunos\/(EST-[A-F0-9]{8})\/regenerar-codigo$/i.exec(path);
       if (mRegAl && method === 'POST') return await regenerarCodigoAluno(request, env.DB, mRegAl[1].toUpperCase());
+      const mAlunosTurma = /^\/api\/admin\/turmas\/([^/]+)\/alunos$/.exec(path);
+      if (mAlunosTurma && method === 'GET') return await listarAlunosTurma(env.DB, decodeURIComponent(mAlunosTurma[1]));
       const mRegTurma = /^\/api\/admin\/turmas\/([^/]+)\/regenerar-codigos$/.exec(path);
       if (mRegTurma && method === 'POST') return await regenerarCodigosTurma(request, env.DB, decodeURIComponent(mRegTurma[1]));
       const mEditAl = /^\/api\/admin\/alunos\/(EST-[A-F0-9]{8})$/i.exec(path);
@@ -332,6 +336,7 @@ export default {
       const mPrazo = /^\/api\/admin\/modulos\/([a-z0-9-]+)\/prazo$/.exec(path);
       if (mPrazo && method === 'POST') return await definirPrazoModulo(request, env.DB, mPrazo[1]);
       const mTextos = /^\/api\/admin\/modulos\/([a-z0-9-]+)\/textos$/.exec(path);
+      if (mTextos && method === 'GET') return await obterTextosModulo(env.DB, mTextos[1]);
       if (mTextos && (method === 'POST' || method === 'PATCH')) return await editarTextosModulo(request, env.DB, mTextos[1], detectarAvisosLetras);
       const mVal = /^\/api\/admin\/avaliacoes\/([a-zA-Z0-9_-]+)\/validar$/.exec(path);
       if (mVal && method === 'POST') return await validarTentativaDocente(request, env.DB, mVal[1]);

@@ -97,7 +97,7 @@ try {
   });
   await page.click('#btnLgpdFechar');
 
-  // QR Code SVG modal (se houver módulo ativo na tabela)
+  // QR Code SVG modal e Edição de textos (se houver módulo ativo na tabela)
   const temQr = await page.locator('[data-qr-mod]').count();
   if (temQr > 0) {
     await page.locator('[data-qr-mod]').first().click();
@@ -105,6 +105,11 @@ try {
     const temSvg = await page.locator('#qrSvgWrap svg').count();
     assert.ok(temSvg > 0, 'Modal QR Code deve renderizar SVG puro');
     await page.click('#btnQrFechar');
+
+    await page.locator('[data-edit-txt]').first().click();
+    await page.waitForSelector('#modalEditarTextos:not(.hide)');
+    await page.click('#btnEditTxtFechar');
+    await page.waitForSelector('#modalEditarTextos.hide', { state: 'attached' });
   }
 
   // Download de CSV (Google Classroom)
