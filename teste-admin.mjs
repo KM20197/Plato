@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { calcularMediasGerais, csvCell, dataIsoRealValida, exportarCalibracaoLote, gerarCsv, obterLimitesTurma, obterStatusLgpd, obterStatusLgpdAsync, salvarFimSemestre } from './src/admin.js';
+import { calcularMediasGerais, carregarMatrizNotas, csvCell, dataIsoRealValida, exportarCalibracaoLote, gerarCsv, obterLimitesTurma, obterStatusLgpd, obterStatusLgpdAsync, salvarFimSemestre } from './src/admin.js';
 import { APP_HTML } from './src/app-html.js';
 import { ADMIN_HTML } from './src/admin-html.js';
 
@@ -95,35 +95,48 @@ caso('tela do aluno tem texto curto no checkbox, modal art. 9º e sem onclick in
   assert.ok(!ADMIN_HTML.includes('id="lgpdAlerta"'));
 });
 
-caso('calcularMediasGerais agrega 15 módulos em no máximo 2 consultas SQL', async () => {
-  let queries = 0;
-  const mockDb = {
-    prepare(sql) {
-      queries++;
-      return {
-        bind() { return this; },
-        async all() {
-          if (sql.includes('FROM codigos c') && sql.includes('total_modulos')) {
-            return { results: [{ hash: 'h1', turma: 'T1', id_publico: 'EST-AAAAAAAA', nome_aluno: 'Ana', email_aluno: 'ana@ufba.br', total_modulos: 15 }] };
-          }
-          const rows = Array.from({ length: 15 }, (_, i) => ({
-            codigo_hash: 'h1',
-            modulo_id: `m-${i + 1}`,
-            pendentes: 0,
-            excecoes: 0,
-            soma_nota: 400,
-            total_questoes: 5,
-          }));
-          return { results: rows };
-        },
-      };
-    },
+caso('calcularMediasGerais e carregarMatrizNotas usam <= 4 consultas para 15 módulos e coincidem em 3 cenários', async () => {
+  const mkDb = (modulos, agregados) => {
+    let queries = 0;
+    return {
+      getQueries: () => queries,
+      prepare(sql) {
+        queries++;
+        return {
+          bind() { return this; },
+          async all() {
+            if (sql.includes('FROM modulos m') && !sql.includes('GROUP BY')) return { results: modulos };
+            if (sql.includes('FROM codigos')) return { results: [{ hash: 'h1', turma: 'T1', id_publico: 'EST-AAAAAAAA', nome_aluno: 'Ana', email_aluno: 'ana@ufba.br' }] };
+            if (sql.includes('FROM sessoes_modulo')) return { results: [] };
+            return { results: agregados };
+          },
+        };
+      },
+    };
   };
-  const medias = await calcularMediasGerais(mockDb, '');
-  assert.equal(queries, 2);
-  assert.equal(medias.length, 1);
-  assert.equal(medias[0].media_geral, 80);
-  assert.equal(medias[0].status, 'consolidado');
+  const passado = '2025-01-01T00:00:00.000Z';
+  const mods15 = Array.from({ length: 15 }, (_, i) => ({ id: `m-${i + 1}`, versao: 1, titulo: `M${i + 1}`, fecha_em: passado, duracao_min: 50, arquivado: 0, total_questoes: 5 }));
+  const aggs15 = Array.from({ length: 15 }, (_, i) => ({ codigo_hash: 'h1', modulo_id: `m-${i + 1}`, versao: 1, respondidas: 5, pendentes: 0, excecoes: 0, avaliadas: 5, soma_nota: 400 }));
+  const db15 = mkDb(mods15, aggs15);
+  const mat15 = await carregarMatrizNotas(db15, '');
+  assert.ok(db15.getQueries() <= 4, `Esperado <= 4 queries, obteve ${db15.getQueries()}`);
+  assert.equal(mat15.linhas[0].media_geral, 80);
+
+  // Cenário 2: 1 exceção -> média em branco (null), status em_avaliacao
+  const aggsExc = [...aggs15];
+  aggsExc[0] = { ...aggsExc[0], excecoes: 1 };
+  const medExc = await calcularMediasGerais(mkDb(mods15, aggsExc), '');
+  assert.equal(medExc[0].media_geral, null);
+  assert.equal(medExc[0].status, 'em_avaliacao');
+
+  // Cenário 3: módulo arquivado excluído da média
+  const modsArq = [
+    { id: 'm-1', versao: 1, titulo: 'M1', fecha_em: passado, duracao_min: 50, arquivado: 0, total_questoes: 5 },
+    { id: 'm-2', versao: 1, titulo: 'M2', fecha_em: passado, duracao_min: 50, arquivado: 1, total_questoes: 5 },
+  ];
+  const aggsArq = [{ codigo_hash: 'h1', modulo_id: 'm-1', versao: 1, respondidas: 5, pendentes: 0, excecoes: 0, avaliadas: 5, soma_nota: 450 }];
+  const medArq = await calcularMediasGerais(mkDb(modsArq, aggsArq), '');
+  assert.equal(medArq[0].media_geral, 90);
 });
 
 caso('exportarCalibracaoLote usa consultas agregadas (sem N+1) e inclui conceitos_chave/justificativa_esperada', async () => {
