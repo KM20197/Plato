@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { writeFileSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 
@@ -230,25 +231,26 @@ const rCalDoc = await fetch(`${BASE}/api/admin/calibracao/docente?lote_id=${enco
 const calDocTxt = new TextDecoder('utf-8', { ignoreBOM: true }).decode(new Uint8Array(await rCalDoc.arrayBuffer()));
 const rCalIa = await fetch(`${BASE}/api/admin/calibracao/ia?lote_id=${encodeURIComponent(rGerarLote.lote_id)}`, { headers: ADMIN });
 const calIaTxt = new TextDecoder('utf-8', { ignoreBOM: true }).decode(new Uint8Array(await rCalIa.arrayBuffer()));
-checar('CSVs de calibração cega compartilham lote_id e docente não contém colunas ia_',
+checar('CSVs de calibração cega compartilham lote_id, incluem conceitos_chave/justificativa_esperada e omitem colunas ia_/nota',
   rCalDoc.status === 200 && rCalIa.status === 200
   && calDocTxt.includes(rGerarLote.lote_id) && calIaTxt.includes(rGerarLote.lote_id)
-  && !calDocTxt.includes('ia_conceitos') && calIaTxt.includes('ia_conceitos')
+  && calDocTxt.includes('conceitos_chave') && calDocTxt.includes('justificativa_esperada')
+  && !/\bia_/i.test(calDocTxt.split(/\r?\n/)[0]) && !/\bnota\b/i.test(calDocTxt.split(/\r?\n/)[0])
+  && calIaTxt.includes('ia_conceitos')
 );
 
 const rCsvMod = await fetch(`${BASE}/api/admin/exportar/notas?formato=modulo&modulo_id=financeira-1`, { headers: ADMIN });
 const csvBytes = new Uint8Array(await rCsvMod.arrayBuffer());
 const temBom = csvBytes[0] === 0xEF && csvBytes[1] === 0xBB && csvBytes[2] === 0xBF;
 const csvMod = new TextDecoder('utf-8', { ignoreBOM: true }).decode(csvBytes);
-checar('CSV por módulo tem BOM UTF-8 e cabeçalho esperado', rCsvMod.status === 200 && temBom && csvMod.startsWith('\uFEFFturma,codigo_hash,modulo_id'));
+checar('CSV por módulo tem BOM UTF-8, id_publico e não expõe codigo_hash', rCsvMod.status === 200 && temBom && csvMod.startsWith('\uFEFFturma,id_publico,modulo_id') && !csvMod.includes('codigo_hash'));
 
 const rCsvMat = await fetch(`${BASE}/api/admin/exportar/notas?formato=matriz&sep=ponto_virgula`, { headers: ADMIN });
 const csvMat = await rCsvMat.text();
 checar('CSV matriz aceita ponto e vírgula', rCsvMat.status === 200 && csvMat.includes('media_geral'));
 
 const rCsvCal = await fetch(`${BASE}/api/admin/exportar/notas?formato=calibracao&limite=30`, { headers: ADMIN });
-const csvCal = await rCsvCal.text();
-checar('CSV calibração omite codigo_hash (avaliação às cegas)', rCsvCal.status === 200 && !csvCal.includes('codigo_hash') && csvCal.includes('doc_conceitos'));
+checar('rota legada formato=calibracao foi removida e retorna 400', rCsvCal.status === 400);
 
 const rDelBad = await fetch(`${BASE}/api/admin/apagar-respostas`, {
   method: 'POST', headers: ADMIN,
@@ -262,6 +264,74 @@ const rDelOk = await fetch(`${BASE}/api/admin/apagar-respostas`, {
 });
 const dDel = await rDelOk.json();
 checar('apaga avaliações, tentativas, sessões e códigos da turma', rDelOk.status === 200 && dDel.apagados.tentativas === 5 && dDel.apagados.codigos === 2);
+
+// Item 10: módulo arquivado bloqueia novas respostas, mas /resultado e lista continuam acessíveis para quem participou
+const rArqSet = await fetch(`${BASE}/api/admin/modulos/financeira-1/arquivar`, {
+  method: 'POST', headers: ADMIN,
+  body: JSON.stringify({ arquivado: true }),
+});
+checar('arquiva módulo financeira-1', rArqSet.status === 200);
+await fetch(`${BASE}/api/admin/codigos`, {
+  method: 'POST', headers: ADMIN,
+  body: JSON.stringify({ turma: 'ArqT', alunos: [{ codigo: 'ARQ-001', nome_aluno: 'Arq', email_aluno: 'arq@ufba.br' }] }),
+});
+const rEntArq = await (await fetch(`${BASE}/api/entrar`, {
+  method: 'POST', headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ codigo: 'ARQ-001', aceite_privacidade: true }),
+})).json();
+const ALUNO_ARQ = { 'Content-Type': 'application/json', Authorization: `Bearer ${rEntArq.token}` };
+const rIniArq = await fetch(`${BASE}/api/modulos/financeira-1/iniciar`, { method: 'POST', headers: ALUNO_ARQ });
+checar('módulo arquivado bloqueia iniciar (403)', rIniArq.status === 403);
+const rResSemSessao = await fetch(`${BASE}/api/modulos/financeira-1/resultado`, { headers: ALUNO_ARQ });
+checar('aluno sem sessão recebe 403 em /resultado de módulo arquivado', rResSemSessao.status === 403);
+
+// Semeia aluno com sessão concluída + 1 tentativa validada e libera o módulo (fecha_em no passado)
+const hashArqCom = createHash('sha256').update('ARQ-COM').digest('hex');
+const sqlArq = path.resolve('.tmp-teste-arq.sql');
+writeFileSync(sqlArq, `
+INSERT OR IGNORE INTO codigos (hash, hash_acesso, id_publico, turma, codigo_exibicao, nome_aluno, email_aluno, sessao_rev)
+VALUES ('${hashArqCom}', '${hashArqCom}', 'EST-ARQ00001', 'ArqT', NULL, 'Arq Com', 'arqcom@ufba.br', 0);
+INSERT OR IGNORE INTO sessoes_modulo (codigo_hash, modulo_id, versao, iniciado_em, concluido_em, protocolo)
+VALUES ('${hashArqCom}', 'financeira-1', 1, '2025-01-01T10:00:00.000Z', '2025-01-01T10:20:00.000Z', 'PLT-ARQ1');
+INSERT OR IGNORE INTO tentativas (id, codigo_hash, questao_id, escolha_inicial, justificativa, confronto, origem_confronto, replica, escolha_final, ordem_visual, situacao)
+VALUES ('arq-tent-1', '${hashArqCom}', 'financeira-1:1:q1', 'A', 'Justificativa com VPL positivo e taxa adequada.', 'Qual o risco?', 'reserva', 'Mantive minha escolha.', 'A', '["A","B"]', 'validada');
+INSERT OR IGNORE INTO avaliacoes (tentativa_id, modelo, niveis_sugeridos, nota, flag_revisao, validado_em, status_ia, tentativas_ia)
+VALUES ('arq-tent-1', 'mock', '{}', 80, 0, '2025-01-01T11:00:00.000Z', 'validado', 1);
+UPDATE modulos SET fecha_em = '2025-01-02T00:00:00.000Z' WHERE id = 'financeira-1' AND versao = 1;
+`, 'utf8');
+const argsArq = [...wranglerArgs.slice(0, -1), sqlArq];
+try {
+  execFileSync(wranglerBin, argsArq, { stdio: 'ignore', shell: process.platform === 'win32' });
+} finally {
+  try { unlinkSync(sqlArq); } catch {}
+}
+const rEntArqCom = await (await fetch(`${BASE}/api/entrar`, {
+  method: 'POST', headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ codigo: 'ARQ-COM', aceite_privacidade: true }),
+})).json();
+const ALUNO_ARQ_COM = { 'Content-Type': 'application/json', Authorization: `Bearer ${rEntArqCom.token}` };
+const rModsArqCom = await (await fetch(`${BASE}/api/modulos`, { headers: ALUNO_ARQ_COM })).json();
+checar('módulo arquivado aparece na lista para quem participou', rModsArqCom.modulos.some((m) => m.id === 'financeira-1'));
+const rResArqCom = await fetch(`${BASE}/api/modulos/financeira-1/resultado`, { headers: ALUNO_ARQ_COM });
+const dResArqCom = await rResArqCom.json();
+checar('aluno com sessão recebe 200 com itens em /resultado de módulo arquivado', rResArqCom.status === 200 && dResArqCom.liberado === true && Array.isArray(dResArqCom.itens) && dResArqCom.itens.length === 5);
+
+// Reverte arquivamento e prazo para não afetar passos seguintes
+writeFileSync(sqlArq, `UPDATE modulos SET fecha_em = '2027-12-31T23:59:59.000Z' WHERE id = 'financeira-1' AND versao = 1;`, 'utf8');
+try {
+  execFileSync(wranglerBin, argsArq, { stdio: 'ignore', shell: process.platform === 'win32' });
+} finally {
+  try { unlinkSync(sqlArq); } catch {}
+}
+await fetch(`${BASE}/api/admin/modulos/financeira-1/arquivar`, {
+  method: 'POST', headers: ADMIN,
+  body: JSON.stringify({ arquivado: false }),
+});
+// Limpa turma de teste
+await fetch(`${BASE}/api/admin/apagar-respostas`, {
+  method: 'POST', headers: ADMIN,
+  body: JSON.stringify({ escopo: 'turma', turma: 'ArqT', apagar_codigos: true, exportou_backup: true, confirmacao: 'APAGAR' }),
+});
 
 // Item 3 (Prompt C): JSON malformado e campos ausentes retornam 400 em JSON (nunca 500)
 const rBadJsonEntrar = await fetch(`${BASE}/api/entrar`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{invalido' });

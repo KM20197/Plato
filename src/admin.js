@@ -1,4 +1,4 @@
-import { CRITERIOS_RUBRICA, calcularPontuacao } from './avaliador.js';
+import { CRITERIOS_RUBRICA, calcularPontuacao, geminiPermitido } from './avaliador.js';
 
 const resposta = (status, corpo) => Response.json(corpo, { status });
 
@@ -257,7 +257,7 @@ export function obterStatusLgpd(env, fimSemestreOverride = undefined) {
     fim_semestre: fimValido ? fimSemestreRaw : null,
     retencao_limite: retencaoLimite,
     retencao_vencida: retencaoVencida,
-    gemini_ativo: String(env?.GEMINI_PLANO_PAGO ?? '').trim() === 'true',
+    gemini_ativo: geminiPermitido(env),
     faltando,
   };
 }
@@ -353,25 +353,76 @@ export async function regenerarCodigoAluno(request, db, idPublico) {
   return resposta(200, { ok: true, id_publico: idPublico });
 }
 
+export async function listarAlunosTurma(db, turma) {
+  const { results } = await db.prepare(
+    'SELECT id_publico, nome_aluno, email_aluno, turma FROM codigos WHERE turma = ? ORDER BY COALESCE(nome_aluno, id_publico) ASC'
+  ).bind(turma).all();
+  return resposta(200, { turma, alunos: results });
+}
+
+export async function obterTextosModulo(db, moduloId) {
+  const m = await db.prepare('SELECT id, versao, titulo FROM modulos WHERE id = ? AND ativo = 1').bind(moduloId).first();
+  if (!m) return resposta(404, { erro: 'Módulo ativo não encontrado.' });
+  const { results: qs } = await db.prepare(
+    'SELECT id, ordem, enunciado, conceitos_chave, justificativa_esperada FROM questoes WHERE modulo_id = ? AND versao = ? ORDER BY ordem ASC'
+  ).bind(m.id, m.versao).all();
+  const { results: alts } = await db.prepare(
+    `SELECT a.questao_id, a.letra, a.texto, a.valor, a.confronto
+     FROM alternativas a JOIN questoes q ON q.id = a.questao_id
+     WHERE q.modulo_id = ? AND q.versao = ? ORDER BY a.letra ASC`
+  ).bind(m.id, m.versao).all();
+  const mapA = new Map();
+  for (const a of alts) {
+    if (!mapA.has(a.questao_id)) mapA.set(a.questao_id, {});
+    mapA.get(a.questao_id)[a.letra] = { texto: a.texto, valor: a.valor, confronto: a.confronto };
+  }
+  return resposta(200, {
+    id: m.id,
+    versao: m.versao,
+    titulo: m.titulo,
+    questoes: qs.map((q) => ({
+      id: q.id, ordem: q.ordem, enunciado: q.enunciado,
+      conceitos_chave: q.conceitos_chave || '', justificativa_esperada: q.justificativa_esperada,
+      alternativas: mapA.get(q.id) || {},
+    })),
+  });
+}
+
 export async function regenerarCodigosTurma(request, db, turma) {
   let b;
   try { b = await request.json(); } catch { return resposta(400, { erro: 'JSON inválido.' }); }
   const itens = Array.isArray(b?.alunos) ? b.alunos : [];
   if (!itens.length) return resposta(400, { erro: 'Informe a lista de alunos com id_publico e hash_acesso.' });
-  const { results: existentes } = await db.prepare('SELECT hash, hash_acesso, id_publico FROM codigos').all();
+  const { results: existentes } = await db.prepare('SELECT hash, hash_acesso, id_publico, turma FROM codigos').all();
   const usados = new Set();
-  for (const r of existentes) { usados.add(r.hash); if (r.hash_acesso) usados.add(r.hash_acesso); }
+  const pertenceTurma = new Set();
+  for (const r of existentes) {
+    usados.add(r.hash);
+    if (r.hash_acesso) usados.add(r.hash_acesso);
+    if (r.turma === turma && r.id_publico) pertenceTurma.add(String(r.id_publico).toUpperCase());
+  }
   const cmds = [];
+  const invalidos = [];
+  const vistos = new Set();
   for (const it of itens) {
     const idPub = String(it?.id_publico ?? '').trim().toUpperCase();
     const novoHash = String(it?.hash_acesso ?? '').trim().toLowerCase();
     if (!idPub || !/^[a-f0-9]{64}$/.test(novoHash)) return resposta(400, { erro: 'id_publico ou hash_acesso inválido.' });
+    if (!pertenceTurma.has(idPub)) invalidos.push(idPub);
+    if (vistos.has(idPub)) return resposta(400, { erro: `ID duplicado no lote: ${idPub}. Nada foi alterado.` });
+    vistos.add(idPub);
     if (usados.has(novoHash)) return resposta(409, { erro: `Conflito de hash detectado para ${idPub}. Nada foi alterado.` });
     usados.add(novoHash);
     cmds.push(
       db.prepare('UPDATE codigos SET hash_acesso = ?, codigo_exibicao = NULL, sessao_rev = sessao_rev + 1 WHERE id_publico = ? AND turma = ?')
         .bind(novoHash, idPub, turma)
     );
+  }
+  if (invalidos.length) {
+    return resposta(400, {
+      erro: `Estudante(s) não pertence(m) à turma "${turma}": ${invalidos.join(', ')}. Lote inteiro rejeitado.`,
+      invalidos,
+    });
   }
   await db.batch(cmds);
   return resposta(200, { ok: true, turma, atualizados: cmds.length });
@@ -441,8 +492,8 @@ export async function exportarCalibracaoLote(db, url, tipo) {
   if (!lote) return resposta(404, { erro: 'Nenhum lote de calibração ativo encontrado. Gere um lote primeiro.' });
 
   const { results } = await db.prepare(
-    `SELECT ca.id_amostra, ca.lote_id, q.modulo_id, q.enunciado, t.ordem_visual,
-            t.questao_id, t.escolha_inicial, t.justificativa, t.confronto, t.escolha_final, t.replica,
+    `SELECT ca.id_amostra, ca.lote_id, q.modulo_id, q.enunciado, q.conceitos_chave, q.justificativa_esperada,
+            t.ordem_visual, t.questao_id, t.escolha_inicial, t.justificativa, t.confronto, t.escolha_final, t.replica,
             av.niveis_sugeridos
      FROM calibracao_amostras ca
      JOIN tentativas t ON t.id = ca.tentativa_id
@@ -470,11 +521,24 @@ export async function exportarCalibracaoLote(db, url, tipo) {
     });
   }
 
-  // calibracao_docente_cega.csv: NENHUM dado da IA
+  // calibracao_docente_cega.csv: NENHUM dado da IA, nem nota; busca alternativas em 1 única consulta agregada
+  const { results: todasAlts } = await db.prepare(
+    `SELECT DISTINCT a.questao_id, a.letra, a.texto, a.valor
+     FROM alternativas a
+     JOIN tentativas t ON t.questao_id = a.questao_id
+     JOIN calibracao_amostras ca ON ca.tentativa_id = t.id
+     WHERE ca.lote_id = ?`
+  ).bind(lote.lote_id).all();
+
+  const altsPorQuestao = new Map();
+  for (const a of todasAlts) {
+    if (!altsPorQuestao.has(a.questao_id)) altsPorQuestao.set(a.questao_id, []);
+    altsPorQuestao.get(a.questao_id).push(a);
+  }
+
   const letrasVis = ['A', 'B', 'C', 'D'];
-  const rows = [];
-  for (const r of results) {
-    const { results: alts } = await db.prepare('SELECT letra, texto, valor FROM alternativas WHERE questao_id = ?').bind(r.questao_id).all();
+  const rows = results.map((r) => {
+    const alts = altsPorQuestao.get(r.questao_id) || [];
     let ordem = null;
     if (r.ordem_visual) { try { ordem = JSON.parse(r.ordem_visual); } catch {} }
     if (!Array.isArray(ordem) || !ordem.length) ordem = alts.map((a) => a.letra).sort();
@@ -482,16 +546,16 @@ export async function exportarCalibracaoLote(db, url, tipo) {
     const altsExib = ordem.map((lp, idx) => `${letrasVis[idx]}) ${mapa.get(lp)?.texto || ''}`).join(' | ');
     const visDe = (lp) => { const idx = ordem.indexOf(lp); return idx >= 0 ? `${letrasVis[idx]} (${lp})` : lp; };
     const gab = alts.find((a) => Number(a.valor) === 100);
-    rows.push([
-      r.lote_id, r.id_amostra, r.modulo_id, r.enunciado, altsExib,
-      gab ? visDe(gab.letra) : '', visDe(r.escolha_inicial), r.justificativa,
+    return [
+      r.lote_id, r.id_amostra, r.modulo_id, r.enunciado, r.conceitos_chave || '', r.justificativa_esperada || '',
+      altsExib, gab ? visDe(gab.letra) : '', visDe(r.escolha_inicial), r.justificativa,
       r.confronto || '', visDe(r.escolha_final), r.replica || '',
       '', '', '', '',
-    ]);
-  }
+    ];
+  });
   const cab = [
-    'lote_id', 'id_amostra', 'modulo', 'enunciado', 'alternativas_exibidas',
-    'gabarito', 'escolha_inicial', 'justificativa', 'confronto', 'decisao_final', 'replica',
+    'lote_id', 'id_amostra', 'modulo', 'enunciado', 'conceitos_chave', 'justificativa_esperada',
+    'alternativas_exibidas', 'gabarito', 'escolha_inicial', 'justificativa', 'confronto', 'decisao_final', 'replica',
     'doc_conceitos', 'doc_dados', 'doc_comparacao', 'doc_confronto',
   ];
   return new Response(gerarCsv(cab, rows, sep), {
@@ -550,11 +614,16 @@ export async function obterResumoPainel(env, url) {
      WHERE av.flag_revisao = 1 OR t.situacao = 'sugerida'`
   ).first();
   const contestacoesRow = await db.prepare(
-    'SELECT COUNT(*) AS total FROM avaliacoes WHERE contestacao IS NOT NULL AND validado_em IS NULL'
+    'SELECT COUNT(*) AS total FROM avaliacoes WHERE contestacao IS NOT NULL AND (validado_em IS NULL OR (contestado_em IS NOT NULL AND validado_em < contestado_em))'
   ).first();
 
   const dia = new Date().toISOString().slice(0, 10);
   const uso = await db.prepare('SELECT chamadas, neurons_estimados FROM uso_diario_ia WHERE dia = ?').bind(dia).first();
+  let ultimoErroIa = null;
+  try {
+    const errRow = await db.prepare("SELECT valor, atualizado_em FROM configuracoes WHERE chave = 'ultimo_erro_ia'").first();
+    if (errRow?.valor) ultimoErroIa = { mensagem: errRow.valor, em: errRow.atualizado_em };
+  } catch { /* tabela ainda não migrada */ }
 
   const where = ["t.situacao != 'confronto'", 't.escolha_final IS NOT NULL'];
   const binds = [];
@@ -672,6 +741,7 @@ export async function obterResumoPainel(env, url) {
       excecoes_pendentes: Number(excecoesRow?.total ?? 0),
       contestacoes_abertas: Number(contestacoesRow?.total ?? 0),
       modelo_ia: env.MODELO_IA || 'não configurado',
+      ultimo_erro_ia: ultimoErroIa,
       uso_ia_hoje: {
         dia,
         chamadas: Number(uso?.chamadas ?? 0),
@@ -707,7 +777,7 @@ export async function listarExcecoes(db, url) {
   const binds = [];
 
   if (filtro === 'pendentes') {
-    where.push("(av.flag_revisao = 1 OR t.situacao = 'sugerida' OR (av.contestacao IS NOT NULL AND av.validado_em IS NULL))");
+    where.push("(av.flag_revisao = 1 OR t.situacao = 'sugerida' OR (av.contestacao IS NOT NULL AND (av.validado_em IS NULL OR (av.contestado_em IS NOT NULL AND av.validado_em < av.contestado_em))))");
   } else if (filtro === 'contestacoes') {
     where.push('av.contestacao IS NOT NULL');
   } else if (filtro === 'validadas') {
@@ -736,7 +806,7 @@ export async function listarExcecoes(db, url) {
      LEFT JOIN avaliacoes av ON av.tentativa_id = t.id
      WHERE ${where.join(' AND ')}
      ORDER BY
-       CASE WHEN av.contestacao IS NOT NULL AND av.validado_em IS NULL THEN 0
+       CASE WHEN av.contestacao IS NOT NULL AND (av.validado_em IS NULL OR (av.contestado_em IS NOT NULL AND av.validado_em < av.contestado_em)) THEN 0
             WHEN av.flag_revisao = 1 OR t.situacao = 'sugerida' THEN 1
             ELSE 2 END ASC,
        t.criado_em ASC`
@@ -1214,41 +1284,29 @@ async function montarDadosNotasModulo(db, moduloId, turmaFiltro) {
 
   const totalQ = Number(totalQuestoes || 5);
   const agora = Date.now();
-  const moduloEncerrado = Boolean(m.fecha_em && agora >= Date.parse(m.fecha_em));
   const linhas = alunos.map((al) => {
     const st = porAluno.get(al.hash) || {
       respondidas: 0, avaliadas: 0, pendentes: 0, excecoes: 0,
       acerto_direto: 0, aprendizagem_mediada: 0, recuo_sob_pressao: 0, soma_nota: 0,
     };
-    const tempoIndEsgotado = Boolean(al.iniciado_em && agora > Math.min(
-      Date.parse(al.iniciado_em) + Number(m.duracao_min || 50) * 60 * 1000,
-      m.fecha_em ? Date.parse(m.fecha_em) : Infinity
-    ));
-    const prazoFechadoParaAluno = moduloEncerrado || tempoIndEsgotado;
-
-    let status = 'nao_iniciado';
-    let notaModulo = null;
-    if (st.excecoes > 0) {
-      status = 'em_revisao';
-    } else if (st.pendentes > 0) {
-      // Resposta entregue e ainda não corrigida NUNCA vale 0: módulo fica "em_avaliacao"
-      status = 'em_avaliacao';
-    } else if (al.concluido_em && st.avaliadas >= totalQ) {
-      status = 'avaliado';
-      notaModulo = arredondar1(st.soma_nota / totalQ);
-    } else if (prazoFechadoParaAluno) {
-      // Questões sem réplica enviada (incl. confronto ou módulo não entregue) valem 0 após encerramento
-      status = st.respondidas === 0 && !al.iniciado_em ? 'nao_entregue' : 'avaliado';
-      notaModulo = arredondar1(st.soma_nota / totalQ);
-    } else if (al.concluido_em) {
-      status = 'em_avaliacao';
-    } else if (al.iniciado_em) {
-      status = 'em_andamento';
-    }
-    const notaParcial = st.avaliadas > 0 && st.avaliadas < totalQ ? arredondar1(st.soma_nota / st.avaliadas) : null;
+    const calc = calcularStatusENotaModulo({
+      totalQuestoes: totalQ,
+      respondidas: st.respondidas,
+      avaliadas: st.avaliadas,
+      pendentes: st.pendentes,
+      excecoes: st.excecoes,
+      somaNota: st.soma_nota,
+      iniciadoEm: al.iniciado_em,
+      concluidoEm: al.concluido_em,
+      duracaoMin: m.duracao_min,
+      fechaEm: m.fecha_em,
+      agoraMs: agora,
+    });
+    const status = calc.status;
+    const notaModulo = calc.nota_modulo;
+    const notaParcial = calc.nota_parcial;
     return {
       turma: al.turma,
-      codigo_hash: al.hash,
       id_publico: al.id_publico || '',
       codigo_exibicao: al.id_publico || '',
       nome_aluno: al.nome_aluno || '',
@@ -1272,6 +1330,171 @@ async function montarDadosNotasModulo(db, moduloId, turmaFiltro) {
   return { modulo: m, total_questoes: totalQ, linhas };
 }
 
+const TOLERANCIA_REPLICA_MS = 60 * 1000;
+
+export function calcularLiberacaoIso(fechaEm) {
+  if (!fechaEm) return null;
+  const ms = Date.parse(fechaEm);
+  if (Number.isNaN(ms)) return null;
+  return new Date(ms + TOLERANCIA_REPLICA_MS).toISOString();
+}
+
+export function calcularStatusENotaModulo({
+  totalQuestoes,
+  respondidas = 0,
+  avaliadas = 0,
+  pendentes = 0,
+  excecoes = 0,
+  somaNota = 0,
+  iniciadoEm = null,
+  concluidoEm = null,
+  duracaoMin = 50,
+  fechaEm = null,
+  agoraMs = Date.now(),
+}) {
+  const totalQ = Math.max(1, Number(totalQuestoes || 5));
+  const fechaMs = fechaEm ? Date.parse(fechaEm) : null;
+  const liberacaoMs = fechaMs !== null && !Number.isNaN(fechaMs) ? fechaMs + TOLERANCIA_REPLICA_MS : null;
+  const moduloLiberado = liberacaoMs !== null && agoraMs >= liberacaoMs;
+  const tempoIndEsgotado = Boolean(iniciadoEm && agoraMs > Math.min(
+    Date.parse(iniciadoEm) + Number(duracaoMin || 50) * 60 * 1000,
+    fechaMs ?? Infinity
+  ) + TOLERANCIA_REPLICA_MS);
+  const prazoFechadoParaAluno = moduloLiberado || tempoIndEsgotado;
+
+  let status = 'nao_iniciado';
+  let notaModulo = null;
+  if (excecoes > 0) {
+    status = 'em_revisao';
+  } else if (pendentes > 0) {
+    status = 'em_avaliacao';
+  } else if (concluidoEm && avaliadas >= totalQ) {
+    status = 'avaliado';
+    notaModulo = arredondar1(somaNota / totalQ);
+  } else if (prazoFechadoParaAluno) {
+    status = respondidas === 0 && !iniciadoEm ? 'nao_entregue' : 'avaliado';
+    notaModulo = arredondar1(somaNota / totalQ);
+  } else if (concluidoEm) {
+    status = 'em_avaliacao';
+  } else if (iniciadoEm) {
+    status = 'em_andamento';
+  }
+  const notaParcial = avaliadas > 0 && avaliadas < totalQ ? arredondar1(somaNota / avaliadas) : null;
+  return { status, nota_modulo: notaModulo, nota_parcial: notaParcial, modulo_liberado: moduloLiberado };
+}
+
+export function calcularMediaConsolidada(modulosElegiveis, mapaNotasPorModulo) {
+  if (!modulosElegiveis.length) {
+    return { media_geral: null, consolidado: false, status: 'pendente' };
+  }
+  let bloqueado = false;
+  let soma = 0;
+  for (const m of modulosElegiveis) {
+    const info = mapaNotasPorModulo?.[m.id];
+    if (info && (info.status === 'em_revisao' || info.status === 'em_avaliacao' || info.status === 'em_andamento')) {
+      bloqueado = true;
+      break;
+    }
+    soma += info && info.nota !== null && info.nota !== undefined ? Number(info.nota) : 0;
+  }
+  if (bloqueado) {
+    return { media_geral: null, consolidado: false, status: 'em_avaliacao' };
+  }
+  return { media_geral: arredondar1(soma / modulosElegiveis.length), consolidado: true, status: 'consolidado' };
+}
+
+export async function carregarMatrizNotas(db, turmaFiltro = '', agoraMs = Date.now()) {
+  // Query 1: todos os módulos ativos
+  const { results: modulos } = await db.prepare(
+    `SELECT m.id, m.versao, m.titulo, m.abre_em, m.fecha_em, m.duracao_min, m.arquivado,
+            (SELECT COUNT(*) FROM questoes q WHERE q.modulo_id = m.id AND q.versao = m.versao) AS total_questoes
+     FROM modulos m
+     WHERE m.ativo = 1
+     ORDER BY m.publicado_em ASC`
+  ).all();
+
+  const whereCod = turmaFiltro ? 'WHERE turma = ?' : '';
+  const bindsCod = turmaFiltro ? [turmaFiltro] : [];
+  // Query 2: estudantes
+  const { results: alunos } = await db.prepare(
+    `SELECT hash, turma, id_publico, nome_aluno, email_aluno FROM codigos ${whereCod} ORDER BY turma ASC, COALESCE(nome_aluno, id_publico) ASC`
+  ).bind(...bindsCod).all();
+
+  const whereJoin = turmaFiltro ? 'AND c.turma = ?' : '';
+  const bindsJoin = turmaFiltro ? [turmaFiltro] : [];
+  // Query 3: sessões
+  const { results: sessoes } = await db.prepare(
+    `SELECT s.codigo_hash, s.modulo_id, s.versao, s.iniciado_em, s.concluido_em, s.protocolo
+     FROM sessoes_modulo s
+     JOIN modulos m ON m.id = s.modulo_id AND m.versao = s.versao AND m.ativo = 1
+     JOIN codigos c ON c.hash = s.codigo_hash
+     WHERE 1=1 ${whereJoin}`
+  ).bind(...bindsJoin).all();
+
+  // Query 4: agregação de tentativas/avaliações por (aluno, módulo)
+  const { results: agregados } = await db.prepare(
+    `SELECT t.codigo_hash, q.modulo_id, q.versao,
+            SUM(CASE WHEN t.situacao != 'confronto' THEN 1 ELSE 0 END) AS respondidas,
+            SUM(CASE WHEN t.situacao = 'pendente' THEN 1 ELSE 0 END) AS pendentes,
+            SUM(CASE WHEN av.flag_revisao = 1 OR t.situacao = 'sugerida' THEN 1 ELSE 0 END) AS excecoes,
+            SUM(CASE WHEN av.nota IS NOT NULL AND t.situacao IN ('publicada', 'validada') THEN 1 ELSE 0 END) AS avaliadas,
+            SUM(CASE WHEN av.nota IS NOT NULL AND t.situacao IN ('publicada', 'validada') THEN av.nota ELSE 0 END) AS soma_nota
+     FROM modulos m
+     JOIN questoes q ON q.modulo_id = m.id AND q.versao = m.versao
+     JOIN tentativas t ON t.questao_id = q.id
+     JOIN codigos c ON c.hash = t.codigo_hash
+     LEFT JOIN avaliacoes av ON av.tentativa_id = t.id
+     WHERE m.ativo = 1 ${whereJoin}
+     GROUP BY t.codigo_hash, q.modulo_id, q.versao`
+  ).bind(...bindsJoin).all();
+
+  const sesMap = new Map();
+  for (const s of sessoes) sesMap.set(`${s.codigo_hash}:${s.modulo_id}`, s);
+  const aggMap = new Map();
+  for (const a of agregados) aggMap.set(`${a.codigo_hash}:${a.modulo_id}`, a);
+
+  const modulosElegiveisMedia = modulos.filter((m) => {
+    if (Number(m.arquivado || 0) === 1 || !m.fecha_em) return false;
+    const libMs = Date.parse(m.fecha_em) + TOLERANCIA_REPLICA_MS;
+    return !Number.isNaN(libMs) && agoraMs >= libMs;
+  });
+
+  const linhas = alunos.map((al) => {
+    const porMod = {};
+    for (const m of modulos) {
+      const ses = sesMap.get(`${al.hash}:${m.id}`);
+      const agg = aggMap.get(`${al.hash}:${m.id}`);
+      const calc = calcularStatusENotaModulo({
+        totalQuestoes: m.total_questoes,
+        respondidas: Number(agg?.respondidas || 0),
+        avaliadas: Number(agg?.avaliadas || 0),
+        pendentes: Number(agg?.pendentes || 0),
+        excecoes: Number(agg?.excecoes || 0),
+        somaNota: Number(agg?.soma_nota || 0),
+        iniciadoEm: ses?.iniciado_em || null,
+        concluidoEm: ses?.concluido_em || null,
+        duracaoMin: m.duracao_min,
+        fechaEm: m.fecha_em,
+        agoraMs,
+      });
+      porMod[m.id] = { nota: calc.nota_modulo, status: calc.status, protocolo: ses?.protocolo || '' };
+    }
+    const med = calcularMediaConsolidada(modulosElegiveisMedia, porMod);
+    return {
+      turma: al.turma,
+      id_publico: al.id_publico || '',
+      nome_aluno: al.nome_aluno || '',
+      email_aluno: al.email_aluno || '',
+      modulos: porMod,
+      media_geral: med.media_geral,
+      consolidado: med.consolidado,
+      status: med.status,
+    };
+  });
+
+  return { modulos, modulos_elegiveis: modulosElegiveisMedia, linhas };
+}
+
 export async function exportarNotasJson(db, url) {
   const moduloId = (url.searchParams.get('modulo_id') || '').trim();
   const turmaFiltro = (url.searchParams.get('turma') || '').trim();
@@ -1282,96 +1505,21 @@ export async function exportarNotasJson(db, url) {
     return resposta(200, dados);
   }
 
-  const { results: modulos } = await db.prepare(
-    'SELECT id, titulo FROM modulos WHERE ativo = 1 ORDER BY publicado_em ASC'
-  ).all();
-  const whereCod = turmaFiltro ? 'WHERE turma = ?' : '';
-  const bindsCod = turmaFiltro ? [turmaFiltro] : [];
-  const { results: alunos } = await db.prepare(
-    `SELECT hash, turma FROM codigos ${whereCod} ORDER BY turma ASC, hash ASC`
-  ).bind(...bindsCod).all();
-
-  const mapa = new Map(alunos.map((a) => [a.hash, { turma: a.turma, codigo_hash: a.hash, modulos: {} }]));
-  for (const m of modulos) {
-    const d = await montarDadosNotasModulo(db, m.id, turmaFiltro);
-    if (!d) continue;
-    for (const l of d.linhas) {
-      const reg = mapa.get(l.codigo_hash);
-      if (reg) {
-        reg.modulos[m.id] = { nota: l.nota_modulo, status: l.status_modulo, protocolo: l.protocolo };
-      }
-    }
-  }
-
-  const linhas = [...mapa.values()].map((reg) => {
-    const notas = Object.values(reg.modulos).map((x) => x.nota).filter((n) => n !== null && n !== undefined);
-    const mediaGeral = notas.length ? arredondar1(notas.reduce((a, b) => a + b, 0) / notas.length) : null;
-    return { ...reg, media_geral: mediaGeral };
-  });
-
-  return resposta(200, { modulos, linhas });
+  const matriz = await carregarMatrizNotas(db, turmaFiltro);
+  return resposta(200, { modulos: matriz.modulos, linhas: matriz.linhas });
 }
 
 export async function calcularMediasGerais(db, turmaFiltro = '', agoraIso = new Date().toISOString()) {
-  const whereCod = turmaFiltro ? 'WHERE c.turma = ?' : '';
-  const bindsCod = turmaFiltro ? [agoraIso, turmaFiltro] : [agoraIso];
-  // Query 1: alunos + contagem de módulos encerrados ativos e não arquivados
-  const { results: alunos } = await db.prepare(
-    `SELECT c.hash, c.turma, c.id_publico, c.nome_aluno, c.email_aluno,
-            (SELECT COUNT(*) FROM modulos WHERE ativo = 1 AND arquivado = 0 AND fecha_em IS NOT NULL AND fecha_em <= ?) AS total_modulos
-     FROM codigos c
-     ${whereCod}
-     ORDER BY c.turma ASC, COALESCE(c.nome_aluno, c.id_publico) ASC`
-  ).bind(...bindsCod).all();
-
-  const whereTent = turmaFiltro ? 'AND c.turma = ?' : '';
-  const bindsTent = turmaFiltro ? [agoraIso, turmaFiltro] : [agoraIso];
-  // Query 2: agregação por (aluno, módulo) com JOIN e GROUP BY (sem N+1 e sem IN extenso)
-  const { results: agregados } = await db.prepare(
-    `SELECT t.codigo_hash, q.modulo_id,
-            SUM(CASE WHEN t.situacao = 'pendente' THEN 1 ELSE 0 END) AS pendentes,
-            SUM(CASE WHEN av.flag_revisao = 1 OR t.situacao = 'sugerida' THEN 1 ELSE 0 END) AS excecoes,
-            SUM(CASE WHEN av.nota IS NOT NULL AND t.situacao IN ('publicada', 'validada') THEN av.nota ELSE 0 END) AS soma_nota,
-            (SELECT COUNT(*) FROM questoes q2 WHERE q2.modulo_id = q.modulo_id AND q2.versao = q.versao) AS total_questoes
-     FROM modulos m
-     JOIN questoes q ON q.modulo_id = m.id AND q.versao = m.versao
-     JOIN tentativas t ON t.questao_id = q.id
-     JOIN codigos c ON c.hash = t.codigo_hash
-     LEFT JOIN avaliacoes av ON av.tentativa_id = t.id
-     WHERE m.ativo = 1 AND m.arquivado = 0 AND m.fecha_em IS NOT NULL AND m.fecha_em <= ?
-     ${whereTent}
-     GROUP BY t.codigo_hash, q.modulo_id, q.versao`
-  ).bind(...bindsTent).all();
-
-  const porAluno = new Map();
-  for (const r of agregados) {
-    if (!porAluno.has(r.codigo_hash)) porAluno.set(r.codigo_hash, { bloqueado: false, notas: [] });
-    const st = porAluno.get(r.codigo_hash);
-    if (Number(r.pendentes || 0) > 0 || Number(r.excecoes || 0) > 0) {
-      st.bloqueado = true;
-    } else {
-      const totalQ = Math.max(1, Number(r.total_questoes || 5));
-      st.notas.push(arredondar1(Number(r.soma_nota || 0) / totalQ));
-    }
-  }
-
-  return alunos.map((a) => {
-    const totalModulos = Number(a.total_modulos || 0);
-    const st = porAluno.get(a.hash) || { bloqueado: false, notas: [] };
-    // Módulos encerrados sem entrega valem 0 na média; pendentes/exceções impedem consolidação.
-    const consolidado = totalModulos > 0 && !st.bloqueado;
-    const soma = st.notas.reduce((acc, v) => acc + v, 0);
-    const media = consolidado ? arredondar1(soma / totalModulos) : null;
-    return {
-      nome_aluno: a.nome_aluno || '',
-      email_aluno: a.email_aluno || '',
-      codigo: a.id_publico || '',
-      turma: a.turma,
-      media_geral: media,
-      consolidado,
-      status: consolidado ? 'consolidado' : (st.bloqueado ? 'em_avaliacao' : 'pendente'),
-    };
-  });
+  const matriz = await carregarMatrizNotas(db, turmaFiltro, Date.parse(agoraIso));
+  return matriz.linhas.map((l) => ({
+    nome_aluno: l.nome_aluno,
+    email_aluno: l.email_aluno,
+    codigo: l.id_publico,
+    turma: l.turma,
+    media_geral: l.media_geral,
+    consolidado: l.consolidado,
+    status: l.status,
+  }));
 }
 
 export async function exportarNotasCsv(db, url) {
@@ -1409,7 +1557,7 @@ export async function exportarNotasCsv(db, url) {
       'Nota do Módulo', 'Status', 'Acerto Direto', 'Aprendizagem Mediada', 'Recuo sob Pressão',
     ];
     const rows = dados.linhas.map((l) => [
-      l.nome_aluno, l.email_aluno, l.codigo_exibicao || l.codigo_hash, l.turma, l.modulo_id, l.protocolo,
+      l.nome_aluno, l.email_aluno, l.id_publico || l.codigo_exibicao || '', l.turma, l.modulo_id, l.protocolo,
       fmtNum(aplicarEscala(l.nota_modulo)), l.status_modulo,
       l.acerto_direto, l.aprendizagem_mediada, l.recuo_sob_pressao,
     ]);
@@ -1424,91 +1572,26 @@ export async function exportarNotasCsv(db, url) {
   }
 
   if (formato === 'calibracao') {
-    const where = ["t.situacao != 'confronto'", 'av.niveis_sugeridos IS NOT NULL'];
-    const binds = [];
-    if (moduloId) { where.push('q.modulo_id = ?'); binds.push(moduloId); }
-    if (turmaFiltro) { where.push('c.turma = ?'); binds.push(turmaFiltro); }
-    const limite = Math.min(100, Math.max(1, Number(url.searchParams.get('limite') || 30)));
-    binds.push(limite);
-
-    const { results } = await db.prepare(
-      `SELECT t.id AS tentativa_id, q.modulo_id, q.ordem, af.valor AS valor_final,
-              av.niveis_sugeridos, av.niveis_validados, av.nota, av.flag_revisao, av.motivo_flag,
-              t.justificativa, t.replica
-       FROM tentativas t
-       JOIN questoes q ON q.id = t.questao_id
-       JOIN codigos c ON c.hash = t.codigo_hash
-       LEFT JOIN alternativas af ON af.questao_id = t.questao_id AND af.letra = t.escolha_final
-       JOIN avaliacoes av ON av.tentativa_id = t.id
-       WHERE ${where.join(' AND ')}
-       ORDER BY t.criado_em ASC
-       LIMIT ?`
-    ).bind(...binds).all();
-
-    const cab = [
-      'tentativa_id', 'modulo_id', 'questao_ordem', 'valor_final',
-      'ia_conceitos', 'ia_dados', 'ia_comparacao', 'ia_confronto',
-      'doc_conceitos', 'doc_dados', 'doc_comparacao', 'doc_confronto',
-      'nota_final', 'flag_revisao', 'motivo_flag', 'justificativa', 'replica',
-    ];
-    const rows = results.map((r) => {
-      const ia = extrairMapaNiveis(r.niveis_sugeridos)?.criterios;
-      const doc = extrairMapaNiveis(r.niveis_validados)?.criterios;
-      return [
-        r.tentativa_id, r.modulo_id, r.ordem, r.valor_final ?? '',
-        ia?.conceitos.nivel ?? '', ia?.dados.nivel ?? '', ia?.comparacao.nivel ?? '', ia?.confronto.nivel ?? '',
-        doc?.conceitos.nivel ?? '', doc?.dados.nivel ?? '', doc?.comparacao.nivel ?? '', doc?.confronto.nivel ?? '',
-        fmtNum(r.nota), r.flag_revisao ? 1 : 0, r.motivo_flag || '',
-        String(r.justificativa || '').replace(/\r?\n/g, ' '),
-        String(r.replica || '').replace(/\r?\n/g, ' '),
-      ];
-    });
-    const csv = gerarCsv(cab, rows, sep);
-    return new Response(csv, {
-      headers: {
-        'Content-Type': 'text/csv; charset=utf-8',
-        'Content-Disposition': `attachment; filename="platao-calibracao-${moduloId || 'todos'}.csv"`,
-        'Cache-Control': 'no-store',
-      },
+    return resposta(400, {
+      erro: 'O formato único "calibracao" foi removido. Use /api/admin/calibracao/gerar e baixe os arquivos separados em /api/admin/calibracao/docente e /api/admin/calibracao/ia.',
     });
   }
 
   if (formato === 'matriz') {
-    const { results: modulos } = await db.prepare(
-      'SELECT id, titulo FROM modulos WHERE ativo = 1 ORDER BY publicado_em ASC'
-    ).all();
-    const whereCod = turmaFiltro ? 'WHERE turma = ?' : '';
-    const bindsCod = turmaFiltro ? [turmaFiltro] : [];
-    const { results: alunos } = await db.prepare(
-      `SELECT hash, turma FROM codigos ${whereCod} ORDER BY turma ASC, hash ASC`
-    ).bind(...bindsCod).all();
-
-    const mapa = new Map(alunos.map((a) => [a.hash, { turma: a.turma, codigo_hash: a.hash, cols: {} }]));
-    for (const m of modulos) {
-      const d = await montarDadosNotasModulo(db, m.id, turmaFiltro);
-      if (!d) continue;
-      for (const l of d.linhas) {
-        const reg = mapa.get(l.codigo_hash);
-        if (reg) reg.cols[m.id] = l;
-      }
-    }
-
-    const cab = ['turma', 'codigo_hash'];
-    for (const m of modulos) {
+    const matriz = await carregarMatrizNotas(db, turmaFiltro);
+    const cab = ['turma', 'id_publico'];
+    for (const m of matriz.modulos) {
       cab.push(`${m.id}_nota`, `${m.id}_protocolo`, `${m.id}_status`);
     }
     cab.push('media_geral');
 
-    const rows = [...mapa.values()].map((reg) => {
-      const linha = [reg.turma, reg.codigo_hash];
-      const notas = [];
-      for (const m of modulos) {
-        const d = reg.cols[m.id];
-        if (d && d.nota_modulo !== null) notas.push(d.nota_modulo);
-        linha.push(fmtNum(d?.nota_modulo), d?.protocolo || '', d?.status_modulo || 'nao_iniciado');
+    const rows = matriz.linhas.map((reg) => {
+      const linha = [reg.turma, reg.id_publico];
+      for (const m of matriz.modulos) {
+        const d = reg.modulos[m.id];
+        linha.push(fmtNum(d?.nota), d?.protocolo || '', d?.status || 'nao_iniciado');
       }
-      const media = notas.length ? arredondar1(notas.reduce((a, b) => a + b, 0) / notas.length) : null;
-      linha.push(fmtNum(media));
+      linha.push(fmtNum(reg.media_geral));
       return linha;
     });
 
@@ -1527,13 +1610,13 @@ export async function exportarNotasCsv(db, url) {
   if (!dados) return resposta(404, { erro: 'Módulo ativo não encontrado.' });
 
   const cab = [
-    'turma', 'codigo_hash', 'modulo_id', 'status_modulo', 'protocolo',
+    'turma', 'id_publico', 'modulo_id', 'status_modulo', 'protocolo',
     'iniciado_em', 'concluido_em', 'questoes_respondidas', 'questoes_avaliadas',
     'questoes_excecao', 'acerto_direto', 'aprendizagem_mediada', 'recuo_sob_pressao',
     'nota_modulo', 'nota_parcial',
   ];
   const rows = dados.linhas.map((l) => [
-    l.turma, l.codigo_hash, l.modulo_id, l.status_modulo, l.protocolo,
+    l.turma, l.id_publico, l.modulo_id, l.status_modulo, l.protocolo,
     l.iniciado_em, l.concluido_em, l.questoes_respondidas, l.questoes_avaliadas,
     l.questoes_excecao, l.acerto_direto, l.aprendizagem_mediada, l.recuo_sob_pressao,
     fmtNum(l.nota_modulo), fmtNum(l.nota_parcial),

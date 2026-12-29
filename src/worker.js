@@ -16,9 +16,11 @@ import {
   exportarNotasCsv,
   exportarNotasJson,
   gerarLoteCalibracao,
+  listarAlunosTurma,
   listarExcecoes,
   obterResumoPainel,
   obterStatusLgpdAsync,
+  obterTextosModulo,
   regenerarCodigoAluno,
   regenerarCodigosTurma,
   salvarFimSemestre,
@@ -320,6 +322,8 @@ export default {
       }
       const mRegAl = /^\/api\/admin\/alunos\/(EST-[A-F0-9]{8})\/regenerar-codigo$/i.exec(path);
       if (mRegAl && method === 'POST') return await regenerarCodigoAluno(request, env.DB, mRegAl[1].toUpperCase());
+      const mAlunosTurma = /^\/api\/admin\/turmas\/([^/]+)\/alunos$/.exec(path);
+      if (mAlunosTurma && method === 'GET') return await listarAlunosTurma(env.DB, decodeURIComponent(mAlunosTurma[1]));
       const mRegTurma = /^\/api\/admin\/turmas\/([^/]+)\/regenerar-codigos$/.exec(path);
       if (mRegTurma && method === 'POST') return await regenerarCodigosTurma(request, env.DB, decodeURIComponent(mRegTurma[1]));
       const mEditAl = /^\/api\/admin\/alunos\/(EST-[A-F0-9]{8})$/i.exec(path);
@@ -332,6 +336,7 @@ export default {
       const mPrazo = /^\/api\/admin\/modulos\/([a-z0-9-]+)\/prazo$/.exec(path);
       if (mPrazo && method === 'POST') return await definirPrazoModulo(request, env.DB, mPrazo[1]);
       const mTextos = /^\/api\/admin\/modulos\/([a-z0-9-]+)\/textos$/.exec(path);
+      if (mTextos && method === 'GET') return await obterTextosModulo(env.DB, mTextos[1]);
       if (mTextos && (method === 'POST' || method === 'PATCH')) return await editarTextosModulo(request, env.DB, mTextos[1], detectarAvisosLetras);
       const mVal = /^\/api\/admin\/avaliacoes\/([a-zA-Z0-9_-]+)\/validar$/.exec(path);
       if (mVal && method === 'POST') return await validarTentativaDocente(request, env.DB, mVal[1]);
@@ -441,16 +446,20 @@ function detectarAvisosLetras(d) {
   return avisos;
 }
 
+const REGEX_ISO_COM_FUSO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/;
+
 function validarModulo(d) {
   const erros = [];
   const texto = (v, max) => typeof v === 'string' && v.trim() !== '' && v.length <= max;
   if (!/^[a-z0-9-]{1,40}$/.test(d?.modulo?.id ?? '')) erros.push('Id do módulo: use minúsculas, números e hífen.');
   if (!texto(d?.modulo?.titulo, 120)) erros.push('Título do módulo ausente.');
   const { abre_em: a1, fecha_em: f1, duracao_min: dur } = d?.modulo ?? {};
-  if (!f1 || typeof f1 !== 'string' || Number.isNaN(Date.parse(f1))) {
-    erros.push('fecha_em é obrigatório e deve ser uma data ISO válida.');
+  if (!f1 || typeof f1 !== 'string' || !REGEX_ISO_COM_FUSO.test(f1.trim()) || Number.isNaN(Date.parse(f1))) {
+    erros.push('fecha_em é obrigatório e deve estar em ISO 8601 com fuso explícito (Z ou ±HH:MM).');
   }
-  if (a1 && Number.isNaN(Date.parse(a1))) erros.push('abre_em inválida.');
+  if (a1 && (typeof a1 !== 'string' || !REGEX_ISO_COM_FUSO.test(a1.trim()) || Number.isNaN(Date.parse(a1)))) {
+    erros.push('abre_em deve estar em ISO 8601 com fuso explícito (Z ou ±HH:MM).');
+  }
   if (a1 && f1 && !Number.isNaN(Date.parse(a1)) && !Number.isNaN(Date.parse(f1)) && Date.parse(f1) <= Date.parse(a1)) {
     erros.push('fecha_em deve ser posterior a abre_em.');
   }
@@ -495,10 +504,12 @@ async function publicarModulo(db, { modulo, questoes }) {
   if (usado) return resposta(409, { erro: 'O módulo já tem respostas. Publique com outro id.' });
   const versao = v + 1;
   const duracao = Number.isInteger(modulo.duracao_min) ? modulo.duracao_min : 50;
+  const abreUtc = modulo.abre_em ? new Date(modulo.abre_em).toISOString() : null;
+  const fechaUtc = modulo.fecha_em ? new Date(modulo.fecha_em).toISOString() : null;
   const cmds = [
     db.prepare('UPDATE modulos SET ativo = 0 WHERE id = ?').bind(modulo.id),
     db.prepare('INSERT INTO modulos (id, versao, titulo, abre_em, fecha_em, duracao_min, ativo) VALUES (?,?,?,?,?,?,1)')
-      .bind(modulo.id, versao, modulo.titulo.trim(), modulo.abre_em || null, modulo.fecha_em || null, duracao),
+      .bind(modulo.id, versao, modulo.titulo.trim(), abreUtc, fechaUtc, duracao),
   ];
   for (let idx = 0; idx < questoes.length; idx++) {
     const q = questoes[idx];
@@ -529,31 +540,45 @@ function estaAberto(m, agoraMs) {
 async function listarModulos(db, sessao) {
   const agora = Date.now();
   const { results } = await db.prepare(
-    `SELECT m.id, m.versao, m.titulo, m.abre_em, m.fecha_em, m.duracao_min,
+    `SELECT m.id, m.versao, m.titulo, m.abre_em, m.fecha_em, m.duracao_min, m.arquivado,
             s.iniciado_em, s.concluido_em, s.protocolo,
             (SELECT COUNT(*) FROM questoes q WHERE q.modulo_id = m.id AND q.versao = m.versao) AS total_questoes,
             (SELECT COUNT(*) FROM tentativas t JOIN questoes q ON q.id = t.questao_id
               WHERE q.modulo_id = m.id AND q.versao = m.versao AND t.codigo_hash = ? AND t.situacao != 'confronto') AS respondidas
      FROM modulos m
      LEFT JOIN sessoes_modulo s ON s.modulo_id = m.id AND s.versao = m.versao AND s.codigo_hash = ?
-     WHERE m.ativo = 1 AND m.arquivado = 0
+     WHERE m.ativo = 1 AND (m.arquivado = 0 OR s.iniciado_em IS NOT NULL)
      ORDER BY m.publicado_em DESC`
   ).bind(sessao.hash, sessao.hash).all();
 
   return resposta(200, {
-    modulos: results.map((m) => ({
-      id: m.id,
-      titulo: m.titulo,
-      abre_em: m.abre_em,
-      fecha_em: m.fecha_em,
-      duracao_min: m.duracao_min,
-      aberto: estaAberto(m, agora),
-      iniciado: Boolean(m.iniciado_em),
-      concluido: Boolean(m.concluido_em),
-      protocolo: m.protocolo,
-      respondidas: m.respondidas,
-      total_questoes: m.total_questoes,
-    })),
+    modulos: results.map((m) => {
+      const fechaMs = m.fecha_em ? Date.parse(m.fecha_em) : null;
+      const liberacaoMs = fechaMs !== null ? fechaMs + TOLERANCIA_REPLICA_MS : null;
+      const liberado = liberacaoMs !== null && agora >= liberacaoMs;
+      const expiraIndMs = m.iniciado_em
+        ? Math.min(Date.parse(m.iniciado_em) + Number(m.duracao_min || 50) * 60 * 1000, fechaMs ?? Infinity)
+        : null;
+      const tempoEsgotado = expiraIndMs !== null && agora > expiraIndMs + TOLERANCIA_REPLICA_MS;
+      return {
+        id: m.id,
+        titulo: m.titulo,
+        abre_em: m.abre_em,
+        fecha_em: m.fecha_em,
+        liberacao_em: liberacaoMs !== null ? new Date(liberacaoMs).toISOString() : null,
+        duracao_min: m.duracao_min,
+        arquivado: Number(m.arquivado || 0) === 1,
+        aberto: Number(m.arquivado || 0) === 1 ? false : estaAberto(m, agora),
+        iniciado: Boolean(m.iniciado_em),
+        concluido: Boolean(m.concluido_em),
+        tempo_esgotado: tempoEsgotado,
+        liberado,
+        pode_ver_resultado: Boolean(m.concluido_em || tempoEsgotado || liberado),
+        protocolo: m.protocolo,
+        respondidas: m.respondidas,
+        total_questoes: m.total_questoes,
+      };
+    }),
   });
 }
 
@@ -561,6 +586,7 @@ async function iniciarOuRetomarModulo(env, sessao, moduloId) {
   const db = env.DB;
   const m = await db.prepare('SELECT * FROM modulos WHERE id = ? AND ativo = 1').bind(moduloId).first();
   if (!m) return resposta(404, { erro: 'Módulo não encontrado.' });
+  if (Number(m.arquivado || 0) === 1) return resposta(403, { erro: 'Este módulo está arquivado e não aceita novas respostas.' });
 
   let ses = await db.prepare(
     'SELECT * FROM sessoes_modulo WHERE codigo_hash = ? AND modulo_id = ? AND versao = ?'
@@ -667,7 +693,7 @@ async function registrarEscolhaInicial(request, env, sessao) {
   }
 
   const q = await db.prepare(
-    `SELECT q.id, q.modulo_id, q.versao, q.enunciado, m.duracao_min, m.fecha_em, m.modo_economico, s.iniciado_em, s.concluido_em
+    `SELECT q.id, q.modulo_id, q.versao, q.enunciado, m.duracao_min, m.fecha_em, m.modo_economico, m.arquivado, s.iniciado_em, s.concluido_em
      FROM questoes q
      JOIN modulos m ON m.id = q.modulo_id AND m.versao = q.versao AND m.ativo = 1
      JOIN sessoes_modulo s ON s.modulo_id = m.id AND s.versao = m.versao AND s.codigo_hash = ?
@@ -675,6 +701,7 @@ async function registrarEscolhaInicial(request, env, sessao) {
   ).bind(sessao.hash, questao_id, modulo_id).first();
 
   if (!q) return resposta(404, { erro: 'Sessão ou questão não encontrada.' });
+  if (Number(q.arquivado || 0) === 1) return resposta(403, { erro: 'Este módulo está arquivado e não aceita novas respostas.' });
   if (q.concluido_em) return resposta(409, { erro: 'Módulo já concluído.' });
 
   const expiraMs = Math.min(Date.parse(q.iniciado_em) + q.duracao_min * 60 * 1000, q.fecha_em ? Date.parse(q.fecha_em) : Infinity);
@@ -764,7 +791,7 @@ async function registrarReplicaFinal(request, env, sessao, ctx) {
 
   const t = await db.prepare(
     `SELECT t.id, t.questao_id, t.situacao, q.modulo_id, q.versao,
-            m.duracao_min, m.fecha_em, s.iniciado_em
+            m.duracao_min, m.fecha_em, m.arquivado, s.iniciado_em
      FROM tentativas t
      JOIN questoes q ON q.id = t.questao_id
      JOIN modulos m ON m.id = q.modulo_id AND m.versao = q.versao
@@ -773,6 +800,7 @@ async function registrarReplicaFinal(request, env, sessao, ctx) {
   ).bind(tentativa_id, sessao.hash).first();
 
   if (!t) return resposta(404, { erro: 'Tentativa não encontrada.' });
+  if (Number(t.arquivado || 0) === 1) return resposta(403, { erro: 'Este módulo está arquivado e não aceita novas respostas.' });
   if (t.situacao !== 'confronto') return resposta(409, { erro: 'Réplica já registrada para esta questão.' });
 
   const expiraMs = Math.min(Date.parse(t.iniciado_em) + t.duracao_min * 60 * 1000, t.fecha_em ? Date.parse(t.fecha_em) : Infinity);
@@ -823,12 +851,26 @@ async function consultarResultado(db, sessao, moduloId) {
   const ses = await db.prepare(
     'SELECT * FROM sessoes_modulo WHERE codigo_hash = ? AND modulo_id = ? AND versao = ?'
   ).bind(sessao.hash, m.id, m.versao).first();
-  if (!ses?.concluido_em) return resposta(403, { erro: 'Módulo ainda não concluído.' });
+
+  if (Number(m.arquivado || 0) === 1 && !ses) {
+    return resposta(403, { erro: 'Módulo arquivado sem participação registrada.' });
+  }
 
   const agora = Date.now();
-  const prazoEncerrado = Boolean(m.fecha_em && agora >= Date.parse(m.fecha_em));
+  const fechaMs = m.fecha_em ? Date.parse(m.fecha_em) : null;
+  const liberacaoMs = fechaMs !== null ? fechaMs + TOLERANCIA_REPLICA_MS : null;
+  const liberacaoIso = liberacaoMs !== null ? new Date(liberacaoMs).toISOString() : null;
+  const prazoEncerrado = liberacaoMs !== null && agora >= liberacaoMs;
+  const expiraIndMs = ses?.iniciado_em
+    ? Math.min(Date.parse(ses.iniciado_em) + Number(m.duracao_min || 50) * 60 * 1000, fechaMs ?? Infinity)
+    : null;
+  const tempoIndEsgotado = expiraIndMs !== null && agora > expiraIndMs + TOLERANCIA_REPLICA_MS;
 
-  // Item 1: Antes de fecha_em, NENHUMA rota do aluno devolve nota, pontos, níveis, trechos, trajetória, gabarito, feedback ou observação.
+  if (!prazoEncerrado && !ses?.concluido_em && !tempoIndEsgotado) {
+    return resposta(403, { erro: 'Módulo ainda não concluído.' });
+  }
+
+  // Antes da liberação, NENHUMA rota do aluno devolve nota, pontos, níveis, trechos, trajetória, gabarito, feedback ou observação.
   if (!prazoEncerrado) {
     const { n: totalQ } = await db.prepare('SELECT COUNT(*) AS n FROM questoes WHERE modulo_id = ? AND versao = ?').bind(m.id, m.versao).first();
     const { n: respQ } = await db.prepare(
@@ -838,11 +880,12 @@ async function consultarResultado(db, sessao, moduloId) {
     return resposta(200, {
       liberado: false,
       titulo: m.titulo,
-      protocolo: ses.protocolo,
+      protocolo: ses?.protocolo || null,
       respondidas: Number(respQ || 0),
       total_questoes: Number(totalQ || 0),
       fecha_em: m.fecha_em || null,
-      libera_em: m.fecha_em || null,
+      liberacao_em: liberacaoIso,
+      libera_em: liberacaoIso,
       mensagem: m.fecha_em
         ? 'Envio confirmado. Notas, rubrica, feedback e gabarito serão liberados após o encerramento do prazo.'
         : 'Envio confirmado. Aguardando definição de prazo pelo docente para liberação de notas e gabarito.',
@@ -851,48 +894,79 @@ async function consultarResultado(db, sessao, moduloId) {
 
   const gabaritoLiberado = true;
 
+  // Busca TODAS as questões do módulo (inclusive sem sessão ou sem réplica enviada)
   const { results } = await db.prepare(
-    `SELECT t.id AS tentativa_id, t.questao_id, t.escolha_inicial, t.escolha_final, t.situacao,
-            q.justificativa_esperada,
+    `SELECT q.id AS questao_id, q.ordem, q.justificativa_esperada,
+            t.id AS tentativa_id, t.escolha_inicial, t.escolha_final, t.situacao,
             ai.valor AS valor_inicial, af.valor AS valor_final,
             ac.texto AS texto_correto,
             av.nota, av.niveis_sugeridos, av.niveis_validados, av.publicado_em, av.validado_em, av.contestacao,
             av.resposta_docente, av.feedback_formativo
-     FROM tentativas t
-     JOIN questoes q ON q.id = t.questao_id
-     JOIN alternativas ai ON ai.questao_id = t.questao_id AND ai.letra = t.escolha_inicial
-     JOIN alternativas af ON af.questao_id = t.questao_id AND af.letra = t.escolha_final
-     LEFT JOIN alternativas ac ON ac.questao_id = t.questao_id AND ac.valor = 100
+     FROM questoes q
+     LEFT JOIN tentativas t ON t.questao_id = q.id AND t.codigo_hash = ?
+     LEFT JOIN alternativas ai ON ai.questao_id = q.id AND ai.letra = t.escolha_inicial
+     LEFT JOIN alternativas af ON af.questao_id = q.id AND af.letra = t.escolha_final
+     LEFT JOIN alternativas ac ON ac.questao_id = q.id AND ac.valor = 100
      LEFT JOIN avaliacoes av ON av.tentativa_id = t.id
-     WHERE t.codigo_hash = ? AND q.modulo_id = ? AND q.versao = ?
+     WHERE q.modulo_id = ? AND q.versao = ?
      ORDER BY q.ordem ASC`
   ).bind(sessao.hash, m.id, m.versao).all();
 
-  const pendentes = results.filter((r) => r.situacao === 'pendente').length;
-  const todasAvaliadas = results.length > 0 && results.every((r) => r.nota !== null && ['publicada', 'validada'].includes(r.situacao));
-  if (!todasAvaliadas) {
+  const entregues = results.filter((r) => r.tentativa_id && r.situacao !== 'confronto');
+  const pendentes = entregues.filter((r) => r.situacao === 'pendente').length;
+  const emRevisao = entregues.filter((r) => r.nota === null || !['publicada', 'validada'].includes(r.situacao)).length;
+  if (emRevisao > 0) {
     return resposta(200, {
       liberado: false,
+      status: 'em_avaliacao',
       titulo: m.titulo,
-      protocolo: ses.protocolo,
-      respondidas: results.length,
+      protocolo: ses?.protocolo || null,
+      respondidas: entregues.length,
       total_questoes: results.length,
       fecha_em: m.fecha_em,
-      libera_em: m.fecha_em,
+      liberacao_em: liberacaoIso,
+      libera_em: liberacaoIso,
       mensagem: pendentes > 0
         ? 'Suas respostas ainda estão em avaliação. Volte em breve.'
         : 'Suas justificativas estão em revisão docente. Volte em breve.',
     });
   }
 
-  const notaModulo = Math.round((results.reduce((acc, r) => acc + Number(r.nota), 0) / results.length) * 10) / 10;
+  const somaNotas = results.reduce((acc, r) => {
+    const concluida = r.tentativa_id && r.situacao !== 'confronto' && r.nota !== null;
+    return acc + (concluida ? Number(r.nota) : 0);
+  }, 0);
+  const notaModulo = results.length ? Math.round((somaNotas / results.length) * 10) / 10 : 0;
+
   const itens = results.map((r) => {
+    const respondida = Boolean(r.tentativa_id && r.situacao !== 'confronto');
+    if (!respondida) {
+      return {
+        tentativa_id: null,
+        nota: 0,
+        sem_resposta: true,
+        trajetoria: 'Sem réplica enviada (nota 0)',
+        revisado_docente: false,
+        pontos_escolha: 0,
+        pontos_justificativa: 0,
+        criterios: [],
+        feedback_formativo: 'Questão não finalizada dentro do prazo.',
+        contestacao: null,
+        resposta_docente: null,
+        pode_contestar: false,
+        gabarito: {
+          texto_correto: r.texto_correto || '',
+          justificativa_esperada: r.justificativa_esperada || '',
+        },
+      };
+    }
+
     let trajetoria = 'Decisão mantida';
     if (r.valor_inicial === 100 && r.valor_final === 100) trajetoria = 'Acerto direto (manteve sob confronto)';
     else if (r.valor_inicial < 100 && r.valor_final > r.valor_inicial) trajetoria = 'Aprendizagem mediada (aprimorou após confronto)';
     else if (r.valor_inicial === 100 && r.valor_final < 100) trajetoria = 'Recuo sob pressão (alterou acerto inicial)';
 
-    const baseDatas = [m.fecha_em, r.publicado_em, r.validado_em].filter(Boolean).map((d) => Date.parse(d));
+    const baseDatas = [liberacaoIso, r.publicado_em, r.validado_em].filter(Boolean).map((d) => Date.parse(d));
     const refMs = baseDatas.length ? Math.max(...baseDatas) : null;
     const podeContestar = refMs !== null && !r.contestacao && (agora - refMs <= JANELA_CONTESTACAO_MS);
     let pontosEscolha = null;
@@ -955,8 +1029,9 @@ async function consultarResultado(db, sessao, moduloId) {
     liberado: true,
     gabarito_liberado: gabaritoLiberado,
     fecha_em: m.fecha_em,
+    liberacao_em: liberacaoIso,
     titulo: m.titulo,
-    protocolo: ses.protocolo,
+    protocolo: ses?.protocolo || null,
     nota_modulo: notaModulo,
     itens,
   });
@@ -979,10 +1054,11 @@ async function contestarAvaliacao(request, db, sessao, tentativaId) {
 
   if (!reg || !['publicada', 'validada'].includes(reg.situacao)) return resposta(404, { erro: 'Avaliação não disponível para contestação.' });
   if (reg.contestacao) return resposta(409, { erro: 'Contestação já registrada.' });
-  if (!reg.fecha_em || Date.now() < Date.parse(reg.fecha_em)) {
-    return resposta(403, { erro: 'Contestações só são permitidas após o encerramento do prazo do módulo.' });
+  if (!reg.fecha_em || Date.now() < Date.parse(reg.fecha_em) + TOLERANCIA_REPLICA_MS) {
+    return resposta(403, { erro: 'Contestações só são permitidas após a liberação do módulo (fecha_em + 60 s).' });
   }
-  const baseDatas = [reg.fecha_em, reg.publicado_em, reg.validado_em].filter(Boolean).map((d) => Date.parse(d));
+  const liberacaoIso = new Date(Date.parse(reg.fecha_em) + TOLERANCIA_REPLICA_MS).toISOString();
+  const baseDatas = [liberacaoIso, reg.publicado_em, reg.validado_em].filter(Boolean).map((d) => Date.parse(d));
   const refMs = Math.max(...baseDatas);
   if (Date.now() - refMs > JANELA_CONTESTACAO_MS) {
     return resposta(403, { erro: 'Prazo de 7 dias para contestação encerrado.' });
@@ -1004,7 +1080,7 @@ async function statusFila(db) {
     'SELECT COUNT(*) AS total FROM avaliacoes WHERE flag_revisao = 1'
   ).first();
   const contestacoes = await db.prepare(
-    'SELECT COUNT(*) AS total FROM avaliacoes WHERE contestacao IS NOT NULL AND validado_em IS NULL'
+    'SELECT COUNT(*) AS total FROM avaliacoes WHERE contestacao IS NOT NULL AND (validado_em IS NULL OR (contestado_em IS NOT NULL AND validado_em < contestado_em))'
   ).first();
   const dia = new Date().toISOString().slice(0, 10);
   const uso = await db.prepare(

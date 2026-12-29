@@ -173,7 +173,7 @@ function renderLogin() {
         </div>
         <div style="font-size:.92rem">
           <p><strong>Dados tratados:</strong> nome, e-mail, respostas, telemetria de uso e IP em forma de HMAC. O código individual de acesso é armazenado apenas como hash SHA-256.</p>
-          <p><strong>Finalidade e forma:</strong> condução de atividades acadêmicas e avaliação formativa, mediante processamento automatizado com revisão docente e direito de contestação em 7 dias após o encerramento do módulo.</p>
+          <p><strong>Finalidade e forma:</strong> condução de atividades acadêmicas e avaliação formativa. A inteligência artificial lê suas justificativas e réplicas, gera a pergunta de confronto e atribui níveis na rubrica; notas sem alerta são publicadas automaticamente sem revisão docente prévia. Você pode solicitar revisão humana a qualquer momento pela funcionalidade de contestação em até 7 dias após a liberação do módulo.</p>
           <p><strong>Controlador e contato:</strong> <span id="lgpdInfo">a definir pela instituição</span>.</p>
           <p><strong>Base legal:</strong> <span id="lgpdBaseLegal">a definir pela instituição</span>.</p>
           <p><strong>Compartilhamento e transferência internacional:</strong> infraestrutura Cloudflare (e Google Gemini apenas se ativado no plano pago), podendo envolver transferência internacional de dados conforme os termos vigentes dos provedores.</p>
@@ -247,15 +247,15 @@ async function renderModulos() {
       const destacado = moduloDesejado && m.id === moduloDesejado;
       const prazo = m.fecha_em ? new Date(m.fecha_em).toLocaleString('pt-BR') : 'Sem data limite';
       const badgeClass = m.concluido ? 'ok' : (m.aberto ? '' : 'warn');
-      const statusTxt = m.concluido ? 'Concluído (' + m.respondidas + '/' + m.total_questoes + ')' : (m.aberto ? (m.iniciado ? 'Em andamento (' + m.respondidas + '/' + m.total_questoes + ')' : 'Disponível') : 'Fechado / Aguardando abertura');
+      const statusTxt = m.concluido ? 'Concluído (' + m.respondidas + '/' + m.total_questoes + ')' : (m.arquivado ? 'Arquivado' : (m.aberto ? (m.iniciado ? 'Em andamento (' + m.respondidas + '/' + m.total_questoes + ')' : 'Disponível') : 'Fechado / Aguardando abertura'));
       const estiloCard = destacado ? ' style="border:2px solid var(--primary);box-shadow:0 4px 14px rgba(31,111,84,.16)"' : '';
       return \`<article class="card"\${estiloCard}>
         <div class="row"><strong>\${esc(m.titulo)}\${destacado ? ' <span class="badge ok">Selecionado</span>' : ''}</strong><span class="badge \${badgeClass}">\${statusTxt}</span></div>
         <p class="muted" style="margin:6px 0">Prazo geral: \${prazo} · Janela individual após iniciar: \${m.duracao_min} min</p>
         \${m.protocolo ? '<p class="muted">Protocolo de entrega: <strong>' + esc(m.protocolo) + '</strong></p>' : ''}
         <div class="row">
-          \${(!m.concluido && m.aberto) ? '<button data-iniciar="' + esc(m.id) + '">' + (m.iniciado ? 'Continuar módulo' : 'Iniciar módulo') + '</button>' : ''}
-          \${m.concluido ? '<button class="sec" data-res="' + esc(m.id) + '">Ver protocolo / resultado</button>' : ''}
+          \${(!m.concluido && m.aberto && !m.tempo_esgotado) ? '<button data-iniciar="' + esc(m.id) + '">' + (m.iniciado ? 'Continuar módulo' : 'Iniciar módulo') + '</button>' : ''}
+          \${(m.concluido || m.pode_ver_resultado) ? '<button class="sec" data-res="' + esc(m.id) + '">Ver protocolo / resultado</button>' : ''}
         </div>
       </article>\`;
     }).join('');

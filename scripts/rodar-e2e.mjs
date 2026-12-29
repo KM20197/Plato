@@ -3,6 +3,7 @@
 // Não cria, altera nem apaga .dev.vars ou .wrangler existentes.
 
 import { spawn, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -92,6 +93,44 @@ try {
     },
   });
   if (process.env.PLATAO_SKIP_CSP !== '1') {
+    // Semeia 1 turma, 1 estudante e 1 tentativa avaliada (não revisada) para o Playwright testar calibração cega, regenerar código e edição de textos
+    const seedSql = path.join(tmpDir, 'pw-seed.sql');
+    const niveisJson = JSON.stringify({
+      valor_final: 100, pontos_escolha: 40, pontos_justificativa: 40,
+      criterios: {
+        conceitos: { nivel: 2, trecho: 'VPL positivo' },
+        dados: { nivel: 2, trecho: 'taxa de desconto' },
+        comparacao: { nivel: 2, trecho: 'alternativa A' },
+        confronto: { nivel: 2, trecho: 'mantive minha decisão' },
+      },
+      observacao: 'Boa análise.', feedback_formativo: 'Bom domínio conceitual.',
+    }).replace(/'/g, "''");
+    writeFileSync(seedSql, `
+INSERT OR IGNORE INTO codigos (hash, hash_acesso, id_publico, turma, codigo_exibicao, nome_aluno, email_aluno, sessao_rev)
+VALUES ('${'1'.repeat(64)}', '${'1'.repeat(64)}', 'EST-AA11BB22', 'Turma PW', NULL, 'Ana PW', 'ana.pw@ufba.br', 0);
+INSERT OR IGNORE INTO sessoes_modulo (codigo_hash, modulo_id, versao, iniciado_em, concluido_em, protocolo)
+VALUES ('${'1'.repeat(64)}', 'financeira-1', 1, '2026-12-01T10:00:00.000Z', '2026-12-01T10:20:00.000Z', 'PLT-PW01');
+INSERT OR IGNORE INTO tentativas (id, codigo_hash, questao_id, escolha_inicial, justificativa, confronto, origem_confronto, replica, escolha_final, ordem_visual, situacao)
+VALUES ('pw-tent-1', '${'1'.repeat(64)}', 'financeira-1:1:q1', 'A', 'Justificativa com VPL positivo e taxa de desconto adequada ao caso.', 'Qual o risco?', 'reserva', 'Mantive minha decisão considerando a alternativa.', 'A', '["A","B"]', 'sugerida');
+INSERT OR IGNORE INTO avaliacoes (tentativa_id, modelo, niveis_sugeridos, nota, flag_revisao, motivo_flag, status_ia, tentativas_ia)
+VALUES ('pw-tent-1', 'mock-ia', '${niveisJson}', 80, 1, 'revisao_teste_pw', 'concluido', 1);
+INSERT OR IGNORE INTO modulos (id, versao, titulo, abre_em, fecha_em, duracao_min, ativo, arquivado)
+VALUES ('pw-arq', 1, 'Módulo Arquivado PW', '2025-01-01T00:00:00.000Z', '2025-01-02T00:00:00.000Z', 50, 1, 1);
+INSERT OR IGNORE INTO questoes (id, modulo_id, versao, ordem, enunciado, conceitos_chave, justificativa_esperada)
+VALUES ('pw-arq:1:q1', 'pw-arq', 1, 1, 'Questão arquivada PW.', 'VPL', 'Justificativa esperada PW.');
+INSERT OR IGNORE INTO alternativas (questao_id, letra, texto, valor, confronto) VALUES ('pw-arq:1:q1', 'A', 'Aprovar proposta inicial', 100, 'Por que aprovar?');
+INSERT OR IGNORE INTO alternativas (questao_id, letra, texto, valor, confronto) VALUES ('pw-arq:1:q1', 'B', 'Adiar proposta inicial', 0, 'Por que adiar?');
+INSERT OR IGNORE INTO codigos (hash, hash_acesso, id_publico, turma, codigo_exibicao, nome_aluno, email_aluno, sessao_rev)
+VALUES ('${createHash('sha256').update('ARQ-PW-01').digest('hex')}', '${createHash('sha256').update('ARQ-PW-01').digest('hex')}', 'EST-ARQPW001', 'Turma Arq PW', NULL, 'Aluno Arq', 'arqpw@ufba.br', 0);
+INSERT OR IGNORE INTO sessoes_modulo (codigo_hash, modulo_id, versao, iniciado_em, concluido_em, protocolo)
+VALUES ('${createHash('sha256').update('ARQ-PW-01').digest('hex')}', 'pw-arq', 1, '2025-01-01T10:00:00.000Z', '2025-01-01T10:15:00.000Z', 'PLT-ARQPW1');
+INSERT OR IGNORE INTO tentativas (id, codigo_hash, questao_id, escolha_inicial, justificativa, confronto, origem_confronto, replica, escolha_final, ordem_visual, situacao)
+VALUES ('pw-arq-t1', '${createHash('sha256').update('ARQ-PW-01').digest('hex')}', 'pw-arq:1:q1', 'A', 'Justificativa arquivada com VPL positivo.', 'Tem certeza?', 'reserva', 'Sim, confirmo.', 'A', '["A","B"]', 'validada');
+INSERT OR IGNORE INTO avaliacoes (tentativa_id, modelo, niveis_sugeridos, nota, flag_revisao, validado_em, status_ia, tentativas_ia)
+VALUES ('pw-arq-t1', 'mock-ia', '${niveisJson}', 80, 0, '2025-01-01T11:00:00.000Z', 'validado', 1);
+`, 'utf8');
+    runWranglerSync(['d1', 'execute', 'tutor', '--local', '--config', cfgPath, '--persist-to', persistDir, '--file', seedSql]);
+
     console.log('=== Executando scripts/teste-csp-playwright.mjs (Chromium real) ===');
     execFileSync(process.execPath, ['scripts/teste-csp-playwright.mjs'], {
       stdio: 'inherit',
@@ -99,6 +138,7 @@ try {
         ...process.env,
         PLATAO_URL: 'http://127.0.0.1:8787',
         ADMIN_TOKEN: 'teste',
+        PLATAO_PW_SEEDED: '1',
       },
     });
   }

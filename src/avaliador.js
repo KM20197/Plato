@@ -354,7 +354,7 @@ async function chamarWorkersAI(env, sistema, usuario) {
   return { texto: extrairRetornoWorkersAI(res), usage: res?.usage || null };
 }
 
-function geminiPermitido(env) {
+export function geminiPermitido(env) {
   // Prompt B Item 4: Gemini só é usado com GEMINI_PLANO_PAGO=true (padrão desativado).
   return String(env?.GEMINI_PLANO_PAGO ?? '').toLowerCase() === 'true'
     && Boolean(env?.GEMINI_API_KEY && env?.GEMINI_MODEL);
@@ -480,10 +480,10 @@ export async function avaliarTentativaComIA(env, item, opcoes = {}) {
         modeloUsado = `gemini:${env.GEMINI_MODEL}`;
         usouWorkersAI = false;
       } catch (err2) {
-        return { status: 'erro_json', erro: `Workers AI e Gemini falharam: ${err2.message}`, modelo: 'indisponivel', usouWorkersAI: false, usageTotal: totalUsage };
+        return { status: 'erro_servico', erro: `Workers AI e Gemini falharam: ${err2.message}`, modelo: 'indisponivel', usouWorkersAI: false, usageTotal: totalUsage };
       }
     } else {
-      return { status: 'erro_json', erro: err.message, modelo: modeloUsado || env.MODELO_IA || 'indisponivel', usouWorkersAI: podeUsarWorkersAI, usageTotal: totalUsage };
+      return { status: 'erro_servico', erro: err.message, modelo: modeloUsado || env.MODELO_IA || 'indisponivel', usouWorkersAI: false, usageTotal: totalUsage };
     }
   }
 
@@ -586,6 +586,16 @@ async function liberarLockIA(db, tentativaId, lockToken, novoStatus = 'pendente'
   ).bind(novoStatus, tentativaId, lockToken).run();
 }
 
+async function registrarUltimoErroIA(db, mensagem) {
+  try {
+    const val = String(mensagem ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+    await db.prepare(
+      `INSERT INTO configuracoes (chave, valor, atualizado_em) VALUES ('ultimo_erro_ia', ?, ?)
+       ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor, atualizado_em = excluded.atualizado_em`
+    ).bind(val, new Date().toISOString()).run();
+  } catch { /* ignora se tabela ainda não existir */ }
+}
+
 async function persistirResultadoIA(db, item, res, dia, neuronsPorCorrecao, maxTentativas, opcoes = {}) {
   const agora = new Date().toISOString();
   const novasTentativas = Number(item.tentativas_ia || 0) + 1;
@@ -595,6 +605,13 @@ async function persistirResultadoIA(db, item, res, dia, neuronsPorCorrecao, maxT
   if (res.usouWorkersAI || (res.usageTotal && res.usageTotal.neurons > 0)) {
     const u = res.usageTotal || { neurons: res.neuronsEstimados || neuronsPorCorrecao, tokens_entrada: 0, tokens_saida: 0 };
     await registrarUsoIA(db, dia, { prompt_tokens: u.tokens_entrada, completion_tokens: u.tokens_saida }, u.neurons || neuronsPorCorrecao);
+  }
+
+  // Item 5: erro de serviço/cota/indisponibilidade NÃO consome tentativa, libera lock e registra último erro.
+  if (res.status === 'erro_servico') {
+    await liberarLockIA(db, item.tentativa_id, lockToken, item.validado_em ? 'validado' : 'pendente');
+    await registrarUltimoErroIA(db, res.erro || 'erro_servico_ia');
+    return { erro: true, excecao: false, servico: true };
   }
 
   if (res.status === 'erro_json') {
@@ -694,6 +711,23 @@ async function enriquecerAlternativasVisuais(db, item) {
   }
   if (!Array.isArray(ordem) || !ordem.length) {
     ordem = alts.map((a) => a.letra).sort();
+    // Item 10: se houver codigo_hash disponível, recalcula com o mesmo algoritmo determinístico e persiste.
+    if (item.codigo_hash && item.tentativa_id && db) {
+      const enc = new TextEncoder();
+      const buf = await crypto.subtle.digest('SHA-256', enc.encode(`${item.codigo_hash}|${item.questao_id}`));
+      const h = [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+      const arr = ['A', 'B', 'C', 'D'].filter((l) => ordem.includes(l));
+      for (let i = arr.length - 1; i > 0; i--) {
+        const byte = parseInt(h.slice((arr.length - 1 - i) * 2, (arr.length - i) * 2), 16);
+        const j = byte % (i + 1);
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+      }
+      ordem = arr;
+      try {
+        await db.prepare('UPDATE tentativas SET ordem_visual = ? WHERE id = ? AND (ordem_visual IS NULL OR ordem_visual = \'\')')
+          .bind(JSON.stringify(ordem), item.tentativa_id).run();
+      } catch { /* ignora erro em mock de teste */ }
+    }
   }
   const letrasVis = ['A', 'B', 'C', 'D'];
   const mapaAlt = new Map(alts.map((a) => [a.letra, a]));
@@ -881,6 +915,12 @@ export async function processarFila(env, opcoes = {}) {
     }
 
     const outcome = await persistirResultadoIA(db, item, res, dia, neuronsPorCorrecao, maxTentativas, { lockToken });
+    if (outcome.servico) {
+      erros++;
+      adiadas = lote.length - processadas;
+      motivoParada = 'erro_servico_ia';
+      break;
+    }
     if (res.usouWorkersAI) usoAtual += (res.neuronsEstimados || neuronsPorCorrecao);
     processadas++;
     if (outcome.erro) {
