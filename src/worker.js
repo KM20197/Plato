@@ -847,11 +847,14 @@ async function registrarReplicaFinal(request, env, sessao, ctx) {
 async function consultarResultado(db, sessao, moduloId) {
   const m = await db.prepare('SELECT * FROM modulos WHERE id = ? AND ativo = 1').bind(moduloId).first();
   if (!m) return resposta(404, { erro: 'Módulo não encontrado.' });
-  if (Number(m.arquivado || 0) === 1) return resposta(403, { erro: 'Este módulo está arquivado e não aceita novas respostas.' });
 
   const ses = await db.prepare(
     'SELECT * FROM sessoes_modulo WHERE codigo_hash = ? AND modulo_id = ? AND versao = ?'
   ).bind(sessao.hash, m.id, m.versao).first();
+
+  if (Number(m.arquivado || 0) === 1 && !ses) {
+    return resposta(403, { erro: 'Módulo arquivado sem participação registrada.' });
+  }
 
   const agora = Date.now();
   const fechaMs = m.fecha_em ? Date.parse(m.fecha_em) : null;

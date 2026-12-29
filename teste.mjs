@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { writeFileSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 
@@ -281,12 +282,52 @@ const rEntArq = await (await fetch(`${BASE}/api/entrar`, {
 const ALUNO_ARQ = { 'Content-Type': 'application/json', Authorization: `Bearer ${rEntArq.token}` };
 const rIniArq = await fetch(`${BASE}/api/modulos/financeira-1/iniciar`, { method: 'POST', headers: ALUNO_ARQ });
 checar('módulo arquivado bloqueia iniciar (403)', rIniArq.status === 403);
-// Reverte arquivamento para não afetar passos seguintes
+const rResSemSessao = await fetch(`${BASE}/api/modulos/financeira-1/resultado`, { headers: ALUNO_ARQ });
+checar('aluno sem sessão recebe 403 em /resultado de módulo arquivado', rResSemSessao.status === 403);
+
+// Semeia aluno com sessão concluída + 1 tentativa validada e libera o módulo (fecha_em no passado)
+const hashArqCom = createHash('sha256').update('ARQ-COM').digest('hex');
+const sqlArq = path.resolve('.tmp-teste-arq.sql');
+writeFileSync(sqlArq, `
+INSERT OR IGNORE INTO codigos (hash, hash_acesso, id_publico, turma, codigo_exibicao, nome_aluno, email_aluno, sessao_rev)
+VALUES ('${hashArqCom}', '${hashArqCom}', 'EST-ARQ00001', 'ArqT', NULL, 'Arq Com', 'arqcom@ufba.br', 0);
+INSERT OR IGNORE INTO sessoes_modulo (codigo_hash, modulo_id, versao, iniciado_em, concluido_em, protocolo)
+VALUES ('${hashArqCom}', 'financeira-1', 1, '2025-01-01T10:00:00.000Z', '2025-01-01T10:20:00.000Z', 'PLT-ARQ1');
+INSERT OR IGNORE INTO tentativas (id, codigo_hash, questao_id, escolha_inicial, justificativa, confronto, origem_confronto, replica, escolha_final, ordem_visual, situacao)
+VALUES ('arq-tent-1', '${hashArqCom}', 'financeira-1:1:q1', 'A', 'Justificativa com VPL positivo e taxa adequada.', 'Qual o risco?', 'reserva', 'Mantive minha escolha.', 'A', '["A","B"]', 'validada');
+INSERT OR IGNORE INTO avaliacoes (tentativa_id, modelo, niveis_sugeridos, nota, flag_revisao, validado_em, status_ia, tentativas_ia)
+VALUES ('arq-tent-1', 'mock', '{}', 80, 0, '2025-01-01T11:00:00.000Z', 'validado', 1);
+UPDATE modulos SET fecha_em = '2025-01-02T00:00:00.000Z' WHERE id = 'financeira-1' AND versao = 1;
+`, 'utf8');
+const argsArq = [...wranglerArgs.slice(0, -1), sqlArq];
+try {
+  execFileSync(wranglerBin, argsArq, { stdio: 'ignore', shell: process.platform === 'win32' });
+} finally {
+  try { unlinkSync(sqlArq); } catch {}
+}
+const rEntArqCom = await (await fetch(`${BASE}/api/entrar`, {
+  method: 'POST', headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ codigo: 'ARQ-COM', aceite_privacidade: true }),
+})).json();
+const ALUNO_ARQ_COM = { 'Content-Type': 'application/json', Authorization: `Bearer ${rEntArqCom.token}` };
+const rModsArqCom = await (await fetch(`${BASE}/api/modulos`, { headers: ALUNO_ARQ_COM })).json();
+checar('módulo arquivado aparece na lista para quem participou', rModsArqCom.modulos.some((m) => m.id === 'financeira-1'));
+const rResArqCom = await fetch(`${BASE}/api/modulos/financeira-1/resultado`, { headers: ALUNO_ARQ_COM });
+const dResArqCom = await rResArqCom.json();
+checar('aluno com sessão recebe 200 com itens em /resultado de módulo arquivado', rResArqCom.status === 200 && dResArqCom.liberado === true && Array.isArray(dResArqCom.itens) && dResArqCom.itens.length === 5);
+
+// Reverte arquivamento e prazo para não afetar passos seguintes
+writeFileSync(sqlArq, `UPDATE modulos SET fecha_em = '2027-12-31T23:59:59.000Z' WHERE id = 'financeira-1' AND versao = 1;`, 'utf8');
+try {
+  execFileSync(wranglerBin, argsArq, { stdio: 'ignore', shell: process.platform === 'win32' });
+} finally {
+  try { unlinkSync(sqlArq); } catch {}
+}
 await fetch(`${BASE}/api/admin/modulos/financeira-1/arquivar`, {
   method: 'POST', headers: ADMIN,
   body: JSON.stringify({ arquivado: false }),
 });
-// Limpa aluno de teste
+// Limpa turma de teste
 await fetch(`${BASE}/api/admin/apagar-respostas`, {
   method: 'POST', headers: ADMIN,
   body: JSON.stringify({ escopo: 'turma', turma: 'ArqT', apagar_codigos: true, exportou_backup: true, confirmacao: 'APAGAR' }),

@@ -132,10 +132,10 @@ try {
     await page.click('#btnRegenFechar');
     await page.waitForSelector('#modalRegenCod.hide', { state: 'attached' });
 
-    // Regenerar códigos da turma (aba Turmas e Códigos)
+    // Regenerar códigos da turma (aba Turmas e Códigos) — alvo explícito: Turma PW (preserva Turma Arq PW para o teste seguinte)
     await page.click('button.tab[data-tab="codigos"]');
-    await page.waitForSelector('#tblTurmas [data-regen-turma]');
-    await page.locator('#tblTurmas [data-regen-turma]').first().click();
+    await page.waitForSelector('#tblTurmas [data-regen-turma="Turma PW"]');
+    await page.locator('#tblTurmas [data-regen-turma="Turma PW"]').click();
     await page.waitForSelector('#modalRegenCod:not(.hide)');
     await page.click('#btnRegenFechar');
     await page.waitForSelector('#modalRegenCod.hide', { state: 'attached' });
@@ -160,6 +160,7 @@ try {
   assert.equal(await page.locator('#btnCalIa').count(), 1);
 
   if (process.env.PLATAO_PW_SEEDED === '1') {
+    await page.selectOption('#calMod', 'financeira-1');
     await page.click('#btnCalGerar');
     await page.waitForFunction(() => {
       const el = document.querySelector('#calMsg');
@@ -190,7 +191,21 @@ try {
     assert.ok(cabIa.includes('ia_conceitos'), `Chave da IA deve conter ia_conceitos: ${cabIa}`);
   }
 
-  // 4. Fluxo de login do estudante com código real se disponível via env
+  // 4. Fluxo do estudante com módulo arquivado onde participou: clica em "Ver protocolo / resultado" e confirma exibição
+  if (process.env.PLATAO_PW_SEEDED === '1') {
+    await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+    await page.fill('#codigo', 'ARQ-PW-01');
+    await page.check('#aceite');
+    await page.click('#fLogin button[type="submit"]');
+    await page.waitForSelector('button[data-res="pw-arq"]');
+    await page.click('button[data-res="pw-arq"]');
+    await page.waitForFunction(() => {
+      const txt = document.body.textContent || '';
+      return txt.includes('PLT-ARQPW1') && (txt.includes('80') || txt.includes('Nota'));
+    });
+  }
+
+  // 5. Fluxo de login do estudante com código real se disponível via env
   const codigoTeste = process.env.PLATAO_CODIGO_TESTE;
   if (codigoTeste) {
     await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
