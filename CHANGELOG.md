@@ -4,6 +4,8 @@ Todas as mudanças relevantes deste projeto são documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o versionamento segue [Semantic Versioning](https://semver.org/).
 
 ## [1.1.1] — 2026-12-27
+DOI Zenodo da versão `1.1.1`: [`10.5281/zenodo.25762785`](https://zenodo.org/records/25762785) (DOI conceitual: [`10.5281/zenodo.25611510`](https://doi.org/10.5281/zenodo.25611510)).
+
 ### Adicionado
 - Controles completos de calibração cega no `/admin` (seleção de módulo, **Gerar nova amostra**, **Baixar novamente**, download separado de CSV docente cego e chave da IA) com `conceitos_chave` e `justificativa_esperada`.
 - Interface no `/admin` para **Regenerar código** (por aluno e por turma, gerando no navegador e exibindo uma única vez + CSV) e **Editar textos** do módulo com confirmação de avisos de letras.
