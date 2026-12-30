@@ -1,0 +1,902 @@
+{
+  "migrations": [
+    "0001_baseline.sql",
+    "0002_prompt_a.sql",
+    "0003_prompt_b.sql",
+    "0004_prompt_c.sql",
+    "0005_v111.sql"
+  ],
+  "tabelas": {
+    "alternativas": {
+      "sql": "CREATE TABLE alternativas ( questao_id TEXT NOT NULL REFERENCES questoes (id), letra TEXT NOT NULL CHECK (letra IN ('A', 'B', 'C', 'D')), texto TEXT NOT NULL, valor INTEGER NOT NULL CHECK (valor IN (0, 50, 100)), confronto TEXT NOT NULL, PRIMARY KEY (questao_id, letra) )",
+      "colunas": [
+        {
+          "name": "questao_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "name": "letra",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 2
+        },
+        {
+          "name": "texto",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "valor",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "confronto",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        }
+      ],
+      "foreign_keys": [
+        {
+          "id": 0,
+          "seq": 0,
+          "table": "questoes",
+          "from": "questao_id",
+          "to": "id"
+        }
+      ]
+    },
+    "avaliacoes": {
+      "sql": "CREATE TABLE avaliacoes ( tentativa_id TEXT PRIMARY KEY REFERENCES tentativas (id), modelo TEXT, niveis_sugeridos TEXT, niveis_validados TEXT, nota REAL, flag_revisao INTEGER NOT NULL DEFAULT 0 CHECK (flag_revisao IN (0, 1)), motivo_flag TEXT, publicado_em TEXT, validado_em TEXT, contestacao TEXT, contestado_em TEXT, tentativas_ia INTEGER NOT NULL DEFAULT 0, feedback_formativo TEXT , resposta_docente TEXT, status_ia TEXT NOT NULL DEFAULT 'pendente', ia_lock_em TEXT)",
+      "colunas": [
+        {
+          "name": "tentativa_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "name": "modelo",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "niveis_sugeridos",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "niveis_validados",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "nota",
+          "type": "REAL",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "flag_revisao",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": "0",
+          "pk": 0
+        },
+        {
+          "name": "motivo_flag",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "publicado_em",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "validado_em",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "contestacao",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "contestado_em",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "tentativas_ia",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": "0",
+          "pk": 0
+        },
+        {
+          "name": "feedback_formativo",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "resposta_docente",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "status_ia",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": "'pendente'",
+          "pk": 0
+        },
+        {
+          "name": "ia_lock_em",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        }
+      ],
+      "foreign_keys": [
+        {
+          "id": 0,
+          "seq": 0,
+          "table": "tentativas",
+          "from": "tentativa_id",
+          "to": "id"
+        }
+      ]
+    },
+    "calibracao_amostras": {
+      "sql": "CREATE TABLE calibracao_amostras ( id_amostra TEXT PRIMARY KEY, lote_id TEXT NOT NULL REFERENCES calibracao_lotes (lote_id), tentativa_id TEXT NOT NULL REFERENCES tentativas (id), modulo_id TEXT NOT NULL, ordem INTEGER NOT NULL, criado_em TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP )",
+      "colunas": [
+        {
+          "name": "id_amostra",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "name": "lote_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "tentativa_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "modulo_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "ordem",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "criado_em",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": "CURRENT_TIMESTAMP",
+          "pk": 0
+        }
+      ],
+      "foreign_keys": [
+        {
+          "id": 0,
+          "seq": 0,
+          "table": "tentativas",
+          "from": "tentativa_id",
+          "to": "id"
+        },
+        {
+          "id": 1,
+          "seq": 0,
+          "table": "calibracao_lotes",
+          "from": "lote_id",
+          "to": "lote_id"
+        }
+      ]
+    },
+    "calibracao_lotes": {
+      "sql": "CREATE TABLE calibracao_lotes ( lote_id TEXT PRIMARY KEY, modulo_id TEXT NOT NULL, criado_em TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, ativo INTEGER NOT NULL DEFAULT 1 CHECK (ativo IN (0, 1)) )",
+      "colunas": [
+        {
+          "name": "lote_id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "name": "modulo_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "criado_em",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": "CURRENT_TIMESTAMP",
+          "pk": 0
+        },
+        {
+          "name": "ativo",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": "1",
+          "pk": 0
+        }
+      ],
+      "foreign_keys": []
+    },
+    "codigos": {
+      "sql": "CREATE TABLE codigos ( hash TEXT PRIMARY KEY, turma TEXT NOT NULL, codigo_exibicao TEXT, nome_aluno TEXT, email_aluno TEXT, criado_em TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP , hash_acesso TEXT, id_publico TEXT, sessao_rev INTEGER NOT NULL DEFAULT 0)",
+      "colunas": [
+        {
+          "name": "hash",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "name": "turma",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "codigo_exibicao",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "nome_aluno",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "email_aluno",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "criado_em",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": "CURRENT_TIMESTAMP",
+          "pk": 0
+        },
+        {
+          "name": "hash_acesso",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "id_publico",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "sessao_rev",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": "0",
+          "pk": 0
+        }
+      ],
+      "foreign_keys": []
+    },
+    "configuracoes": {
+      "sql": "CREATE TABLE configuracoes ( chave TEXT PRIMARY KEY, valor TEXT NOT NULL, atualizado_em TEXT NOT NULL )",
+      "colunas": [
+        {
+          "name": "chave",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "name": "valor",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "atualizado_em",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        }
+      ],
+      "foreign_keys": []
+    },
+    "log_admin": {
+      "sql": "CREATE TABLE log_admin ( id INTEGER PRIMARY KEY AUTOINCREMENT, acao TEXT NOT NULL, entidade TEXT NOT NULL, entidade_id TEXT NOT NULL, dados_anteriores TEXT, criado_em TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP )",
+      "colunas": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "name": "acao",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "entidade",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "entidade_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "dados_anteriores",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "criado_em",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": "CURRENT_TIMESTAMP",
+          "pk": 0
+        }
+      ],
+      "foreign_keys": []
+    },
+    "login_falhas": {
+      "sql": "CREATE TABLE login_falhas ( id INTEGER PRIMARY KEY AUTOINCREMENT, ip_hmac TEXT NOT NULL, criado_em TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP )",
+      "colunas": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "name": "ip_hmac",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "criado_em",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": "CURRENT_TIMESTAMP",
+          "pk": 0
+        }
+      ],
+      "foreign_keys": []
+    },
+    "modulos": {
+      "sql": "CREATE TABLE modulos ( id TEXT NOT NULL, versao INTEGER NOT NULL, titulo TEXT NOT NULL, abre_em TEXT, fecha_em TEXT, duracao_min INTEGER NOT NULL DEFAULT 50 CHECK (duracao_min BETWEEN 10 AND 240), ativo INTEGER NOT NULL DEFAULT 1 CHECK (ativo IN (0, 1)), publicado_em TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, arquivado INTEGER NOT NULL DEFAULT 0 CHECK (arquivado IN (0, 1)), modo_economico INTEGER NOT NULL DEFAULT 0 CHECK (modo_economico IN (0, 1)), PRIMARY KEY (id, versao) )",
+      "colunas": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "name": "versao",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 2
+        },
+        {
+          "name": "titulo",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "abre_em",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "fecha_em",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "duracao_min",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": "50",
+          "pk": 0
+        },
+        {
+          "name": "ativo",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": "1",
+          "pk": 0
+        },
+        {
+          "name": "publicado_em",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": "CURRENT_TIMESTAMP",
+          "pk": 0
+        },
+        {
+          "name": "arquivado",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": "0",
+          "pk": 0
+        },
+        {
+          "name": "modo_economico",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": "0",
+          "pk": 0
+        }
+      ],
+      "foreign_keys": []
+    },
+    "questoes": {
+      "sql": "CREATE TABLE questoes ( id TEXT PRIMARY KEY, modulo_id TEXT NOT NULL, versao INTEGER NOT NULL, ordem INTEGER NOT NULL DEFAULT 1, enunciado TEXT NOT NULL, conceitos_chave TEXT NOT NULL DEFAULT '', justificativa_esperada TEXT NOT NULL, FOREIGN KEY (modulo_id, versao) REFERENCES modulos (id, versao) )",
+      "colunas": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "name": "modulo_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "versao",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "ordem",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": "1",
+          "pk": 0
+        },
+        {
+          "name": "enunciado",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "conceitos_chave",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": "''",
+          "pk": 0
+        },
+        {
+          "name": "justificativa_esperada",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        }
+      ],
+      "foreign_keys": [
+        {
+          "id": 0,
+          "seq": 0,
+          "table": "modulos",
+          "from": "modulo_id",
+          "to": "id"
+        },
+        {
+          "id": 0,
+          "seq": 1,
+          "table": "modulos",
+          "from": "versao",
+          "to": "versao"
+        }
+      ]
+    },
+    "sessoes_modulo": {
+      "sql": "CREATE TABLE sessoes_modulo ( codigo_hash TEXT NOT NULL REFERENCES codigos (hash), modulo_id TEXT NOT NULL, versao INTEGER NOT NULL, iniciado_em TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, concluido_em TEXT, protocolo TEXT, PRIMARY KEY (codigo_hash, modulo_id, versao), FOREIGN KEY (modulo_id, versao) REFERENCES modulos (id, versao) )",
+      "colunas": [
+        {
+          "name": "codigo_hash",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "name": "modulo_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 2
+        },
+        {
+          "name": "versao",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 3
+        },
+        {
+          "name": "iniciado_em",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": "CURRENT_TIMESTAMP",
+          "pk": 0
+        },
+        {
+          "name": "concluido_em",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "protocolo",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        }
+      ],
+      "foreign_keys": [
+        {
+          "id": 0,
+          "seq": 0,
+          "table": "modulos",
+          "from": "modulo_id",
+          "to": "id"
+        },
+        {
+          "id": 0,
+          "seq": 1,
+          "table": "modulos",
+          "from": "versao",
+          "to": "versao"
+        },
+        {
+          "id": 1,
+          "seq": 0,
+          "table": "codigos",
+          "from": "codigo_hash",
+          "to": "hash"
+        }
+      ]
+    },
+    "tentativas": {
+      "sql": "CREATE TABLE tentativas ( id TEXT PRIMARY KEY, codigo_hash TEXT NOT NULL REFERENCES codigos (hash), questao_id TEXT NOT NULL REFERENCES questoes (id), escolha_inicial TEXT NOT NULL CHECK (escolha_inicial IN ('A', 'B', 'C', 'D')), justificativa TEXT NOT NULL, confronto TEXT, origem_confronto TEXT CHECK (origem_confronto IN ('ia', 'reserva')), replica TEXT, escolha_final TEXT CHECK (escolha_final IN ('A', 'B', 'C', 'D')), tempo_resposta_seg INTEGER, colou_texto INTEGER NOT NULL DEFAULT 0 CHECK (colou_texto IN (0, 1)), trocas_aba INTEGER NOT NULL DEFAULT 0, situacao TEXT NOT NULL DEFAULT 'confronto' CHECK (situacao IN ('confronto', 'pendente', 'sugerida', 'publicada', 'validada')), criado_em TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, ordem_visual TEXT, reservado_em TEXT, UNIQUE (codigo_hash, questao_id) )",
+      "colunas": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "name": "codigo_hash",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "questao_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "escolha_inicial",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "justificativa",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "confronto",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "origem_confronto",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "replica",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "escolha_final",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "tempo_resposta_seg",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "colou_texto",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": "0",
+          "pk": 0
+        },
+        {
+          "name": "trocas_aba",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": "0",
+          "pk": 0
+        },
+        {
+          "name": "situacao",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": "'confronto'",
+          "pk": 0
+        },
+        {
+          "name": "criado_em",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt_value": "CURRENT_TIMESTAMP",
+          "pk": 0
+        },
+        {
+          "name": "ordem_visual",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        },
+        {
+          "name": "reservado_em",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 0
+        }
+      ],
+      "foreign_keys": [
+        {
+          "id": 0,
+          "seq": 0,
+          "table": "questoes",
+          "from": "questao_id",
+          "to": "id"
+        },
+        {
+          "id": 1,
+          "seq": 0,
+          "table": "codigos",
+          "from": "codigo_hash",
+          "to": "hash"
+        }
+      ]
+    },
+    "uso_diario_ia": {
+      "sql": "CREATE TABLE uso_diario_ia ( dia TEXT PRIMARY KEY, chamadas INTEGER NOT NULL DEFAULT 0, neurons_estimados INTEGER NOT NULL DEFAULT 0 , tokens_entrada INTEGER NOT NULL DEFAULT 0, tokens_saida INTEGER NOT NULL DEFAULT 0)",
+      "colunas": [
+        {
+          "name": "dia",
+          "type": "TEXT",
+          "notnull": 0,
+          "dflt_value": null,
+          "pk": 1
+        },
+        {
+          "name": "chamadas",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": "0",
+          "pk": 0
+        },
+        {
+          "name": "neurons_estimados",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": "0",
+          "pk": 0
+        },
+        {
+          "name": "tokens_entrada",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": "0",
+          "pk": 0
+        },
+        {
+          "name": "tokens_saida",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt_value": "0",
+          "pk": 0
+        }
+      ],
+      "foreign_keys": []
+    }
+  },
+  "indices": {
+    "idx_avaliacoes_flag": {
+      "tbl_name": "avaliacoes",
+      "sql": "CREATE INDEX idx_avaliacoes_flag ON avaliacoes (flag_revisao)"
+    },
+    "idx_avaliacoes_status_ia": {
+      "tbl_name": "avaliacoes",
+      "sql": "CREATE INDEX idx_avaliacoes_status_ia ON avaliacoes (status_ia, ia_lock_em)"
+    },
+    "idx_calibracao_amostras_lote": {
+      "tbl_name": "calibracao_amostras",
+      "sql": "CREATE INDEX idx_calibracao_amostras_lote ON calibracao_amostras (lote_id, ordem)"
+    },
+    "idx_calibracao_lotes_mod": {
+      "tbl_name": "calibracao_lotes",
+      "sql": "CREATE INDEX idx_calibracao_lotes_mod ON calibracao_lotes (modulo_id, ativo)"
+    },
+    "idx_codigos_hash_acesso": {
+      "tbl_name": "codigos",
+      "sql": "CREATE UNIQUE INDEX idx_codigos_hash_acesso ON codigos (hash_acesso)"
+    },
+    "idx_codigos_id_publico": {
+      "tbl_name": "codigos",
+      "sql": "CREATE UNIQUE INDEX idx_codigos_id_publico ON codigos (id_publico)"
+    },
+    "idx_log_admin_entidade": {
+      "tbl_name": "log_admin",
+      "sql": "CREATE INDEX idx_log_admin_entidade ON log_admin (entidade, entidade_id)"
+    },
+    "idx_login_falhas_ip_data": {
+      "tbl_name": "login_falhas",
+      "sql": "CREATE INDEX idx_login_falhas_ip_data ON login_falhas (ip_hmac, criado_em)"
+    },
+    "idx_modulos_ativo": {
+      "tbl_name": "modulos",
+      "sql": "CREATE INDEX idx_modulos_ativo ON modulos (ativo, id)"
+    },
+    "idx_questoes_modulo_versao": {
+      "tbl_name": "questoes",
+      "sql": "CREATE INDEX idx_questoes_modulo_versao ON questoes (modulo_id, versao, ordem)"
+    },
+    "idx_sessoes_codigo": {
+      "tbl_name": "sessoes_modulo",
+      "sql": "CREATE INDEX idx_sessoes_codigo ON sessoes_modulo (codigo_hash)"
+    },
+    "idx_tentativas_codigo": {
+      "tbl_name": "tentativas",
+      "sql": "CREATE INDEX idx_tentativas_codigo ON tentativas (codigo_hash)"
+    },
+    "idx_tentativas_questao": {
+      "tbl_name": "tentativas",
+      "sql": "CREATE INDEX idx_tentativas_questao ON tentativas (questao_id)"
+    },
+    "idx_tentativas_situacao": {
+      "tbl_name": "tentativas",
+      "sql": "CREATE INDEX idx_tentativas_situacao ON tentativas (situacao)"
+    }
+  }
+}
