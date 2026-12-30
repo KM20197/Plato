@@ -3,7 +3,7 @@
 Todas as mudanças relevantes deste projeto são documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o versionamento segue [Semantic Versioning](https://semver.org/).
 
-## [1.1.1] — 2026-12-27
+## [1.1.1] — 2026-12-29
 DOI Zenodo da versão `1.1.1`: [`10.5281/zenodo.25762785`](https://zenodo.org/records/25762785) (DOI conceitual: [`10.5281/zenodo.25611510`](https://doi.org/10.5281/zenodo.25611510)).
 
 ### Adicionado

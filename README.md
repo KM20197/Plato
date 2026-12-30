@@ -39,9 +39,9 @@ Aplicação web responsiva (PWA leve) para o ensino superior de Administração 
 ├── teste.mjs                     # Teste ponta a ponta (E2E) com 2, 3 e 4 alternativas
 ├── rodar.sh                      # Script de execução completa dos testes locais
 ├── LICENSE                       # Licença MIT (Ricardo Coutinho Mello)
-├── CITATION.cff                  # Metadados de citação acadêmica (v1.1.0)
+├── CITATION.cff                  # Metadados de citação acadêmica (v1.1.1)
 ├── CHANGELOG.md                  # Histórico de versões
-└── .zenodo.json                  # Metadados para arquivamento automático no Zenodo (v1.1.0)
+└── .zenodo.json                  # Metadados para arquivamento automático no Zenodo (v1.1.1)
 ```
 
 ## Instalação e publicação na Cloudflare
