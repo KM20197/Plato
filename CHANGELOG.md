@@ -3,6 +3,13 @@
 Todas as mudanças relevantes deste projeto são documentadas neste arquivo.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o versionamento segue [Semantic Versioning](https://semver.org/).
 
+## [Não lançado]
+### Alterado
+- Limpeza estrutural do schema: removido `schema.sql` duplicado da raiz (`migrations/` é a única fonte de verdade do banco D1).
+- Migrações antigas (`migracao-v2-para-etapa3.sql` e `migracao-etapa5.sql`) movidas para `legacy/` com aviso em `legacy/README.md`.
+- Adicionado teste de equivalência `tests/schema-equivalencia.mjs` com snapshot `tests/fixtures/schema-esperado.json` no `npm test`.
+- `README.md` atualizado com procedimento único de banco via Wrangler (`--local` e `--remote` com backup prévio/autorização) e árvore de arquivos atualizada.
+
 ## [1.1.1] — 2026-12-29
 DOI Zenodo da versão `1.1.1`: [`10.5281/zenodo.25762785`](https://zenodo.org/records/25762785) (DOI conceitual: [`10.5281/zenodo.25611510`](https://doi.org/10.5281/zenodo.25611510)).
 

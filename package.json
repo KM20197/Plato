@@ -9,7 +9,7 @@
     "url": "https://github.com/KM20197/Plato.git"
   },
   "scripts": {
-    "test": "node teste-avaliador.mjs && node teste-admin.mjs",
+    "test": "node teste-avaliador.mjs && node teste-admin.mjs && node tests/schema-equivalencia.mjs",
     "test:e2e": "node scripts/rodar-e2e.mjs",
     "deploy": "npx wrangler deploy"
   },
