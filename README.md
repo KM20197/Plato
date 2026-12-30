@@ -15,11 +15,20 @@ Aplicação web responsiva (PWA leve) para o ensino superior de Administração 
 
 ## Estrutura do repositório
 ```text
-├── migrations/
+├── migrations/                   # Fonte única do schema do banco D1 (0001 a 0005)
 │   ├── 0001_baseline.sql         # Esquema completo baseline (CREATE IF NOT EXISTS)
 │   ├── 0002_prompt_a.sql         # Segurança: hash_acesso, id_publico, login_falhas, calibração por lote
 │   ├── 0003_prompt_b.sql         # resposta_docente, modo_economico, usage, locking IA e log_admin
-│   └── 0004_prompt_c.sql         # Tabela configuracoes (fim_semestre editável no /admin)
+│   ├── 0004_prompt_c.sql         # Tabela configuracoes (fim_semestre editável no /admin)
+│   └── 0005_v111.sql             # Normalização segura de datas para ISO UTC
+├── legacy/                       # Migrações históricas (não aplicar sobre migrations/)
+│   ├── README.md                 # Aviso de que causam duplicate column name
+│   ├── migracao-v2-para-etapa3.sql
+│   └── migracao-etapa5.sql
+├── tests/
+│   ├── schema-equivalencia.mjs   # Valida migrations/ contra o snapshot e ausência de schema.sql
+│   └── fixtures/
+│       └── schema-esperado.json  # Snapshot versionado do schema (0001 a 0005)
 ├── wrangler.example.toml         # Modelo de configuração do Worker (copie para wrangler.toml)
 ├── scripts/
 │   ├── rodar-e2e.mjs             # Execução E2E segura em diretório temporário (preserva .dev.vars)
@@ -56,10 +65,15 @@ Aplicação web responsiva (PWA leve) para o ensino superior de Administração 
    npm install-scripts approve esbuild workerd
    npm rebuild esbuild workerd
    ```
-3. Aplique as migrações D1 em ordem (`0001` a `0004`):
-   ```bash
-   npx wrangler d1 migrations apply tutor --remote
-   ```
+3. Aplique as migrações D1 em ordem (`0001` a `0005`) usando exclusivamente o Wrangler:
+   - **Local:**
+     ```bash
+     npx wrangler d1 migrations apply tutor --local
+     ```
+   - **Remoto (produção — exige backup prévio do D1 e autorização do responsável):**
+     ```bash
+     npx wrangler d1 migrations apply tutor --remote
+     ```
 4. Configure os segredos obrigatórios no Worker (sem fallback para `ADMIN_TOKEN`):
    ```bash
    npx wrangler secret put ADMIN_TOKEN
