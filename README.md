@@ -26,7 +26,7 @@ Aplicação web responsiva (PWA leve) para o ensino superior de Administração 
 │   ├── migracao-v2-para-etapa3.sql
 │   └── migracao-etapa5.sql
 ├── tests/
-│   ├── schema-equivalencia.mjs   # Valida migrations/ contra o snapshot e ausência de schema.sql
+│   ├── schema-equivalencia.mjs   # Valida migrations/ contra o snapshot versionado
 │   └── fixtures/
 │       └── schema-esperado.json  # Snapshot versionado do schema (0001 a 0005)
 ├── wrangler.example.toml         # Modelo de configuração do Worker (copie para wrangler.toml)
